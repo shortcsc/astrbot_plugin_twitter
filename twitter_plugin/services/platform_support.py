@@ -29,3 +29,21 @@ def is_telegram_target(context: Any, umo: str) -> bool:
 def is_telegram_event(event: Any) -> bool:
     get_name = getattr(event, "get_platform_name", None)
     return callable(get_name) and get_name() == "telegram"
+
+
+def is_qq_official_target(context: Any, umo: str) -> bool:
+    platform_id = umo.split(":", 1)[0]
+    return any(
+        meta_value(platform.meta(), "id") == platform_id
+        and meta_value(platform.meta(), "name")
+        in {"qq_official", "qq_official_webhook"}
+        for platform in platform_instances(context)
+    )
+
+
+def is_qq_official_event(event: Any) -> bool:
+    get_name = getattr(event, "get_platform_name", None)
+    return callable(get_name) and get_name() in {
+        "qq_official",
+        "qq_official_webhook",
+    }

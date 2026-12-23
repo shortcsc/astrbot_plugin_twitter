@@ -657,7 +657,7 @@ class TweetMessageService:
 
         if tweet_id and self.settings.include_tweet_link:
             append_text_section(
-                f"https://x.com/{author_username}/status/{tweet_id}"
+                f"https://x.com/i/status/{tweet_id}"
             )
 
         return TweetMessageChain(
@@ -672,14 +672,9 @@ class TweetMessageService:
     ) -> Comp.Plain | None:
         """构建可选的推文链接组件。"""
         tweet_id = str(tweet_info.get("tweet_id") or "")
-        author_username = str(
-            tweet_info.get("username") or fallback_username
-        )
         if not (tweet_id and self.settings.include_tweet_link):
             return None
-        return Comp.Plain(
-            str(f"https://x.com/{author_username}/status/{tweet_id}")
-        )
+        return Comp.Plain(f"https://x.com/i/status/{tweet_id}")
 
     @staticmethod
     def append_to_last_plain(chain: list, text: str) -> None:
@@ -767,25 +762,58 @@ class TweetMessageService:
         if render_text_card:
             render_tweet_info = await self.prepare_screenshot_media(tweet_info)
 
-            context = build_tweet_card_context(
-                username,
-                render_tweet_info,
-                translated_text=translated_text,
-                translate_model=translate_model,
-                theme=self.settings.screenshot_theme,
-                include_tweet_link=self.settings.include_tweet_link,
+            quote = render_tweet_info.get("quote") or {}
+            main_translation_differs = (
+                translated_text is not None
+                and str(translated_text).strip()
+                != str(render_tweet_info.get("text") or "").strip()
             )
-            pages = tweet_card_page_contexts(context)
-            for page_number, page_context in enumerate(pages, 1):
-                rendered_url = await self.html_render(
-                    load_tweet_card_template(), page_context,
-                    options=tweet_card_render_options(page_context),
+            quote_translation_differs = (
+                str(quote.get("translated_text") or "").strip()
+                != str(quote.get("text") or "").strip()
+                and bool(str(quote.get("translated_text") or "").strip())
+            )
+            article_translation_exists = bool(
+                render_tweet_info.get("translated_article")
+                and render_tweet_info.get("translated_article")
+                != render_tweet_info.get("article")
+            ) or bool(
+                quote.get("translated_article")
+                and quote.get("translated_article") != quote.get("article")
+            )
+            has_distinct_translation = bool(translate_model) and (
+                main_translation_differs
+                or quote_translation_differs
+                or article_translation_exists
+            )
+
+            # 有有效译文时按原文、纯译文分别生成截图；媒体附件只追加一次。
+            render_variants = (
+                [(None, None, False), (translated_text, translate_model, True)]
+                if has_distinct_translation
+                else [(translated_text, translate_model, True)]
+            )
+            for variant_text, variant_model, show_translations in render_variants:
+                context = build_tweet_card_context(
+                    username,
+                    render_tweet_info,
+                    translated_text=variant_text,
+                    translate_model=variant_model,
+                    theme=self.settings.screenshot_theme,
+                    include_tweet_link=self.settings.include_tweet_link,
+                    show_translations=show_translations,
                 )
-                image_comp = self.rendered_image_component(rendered_url)
-                if image_comp is None:
-                    raise RuntimeError("html_render returned an empty image result")
-                chain.append(image_comp)
-                required_images.append(image_comp)
+                pages = tweet_card_page_contexts(context)
+                for page_number, page_context in enumerate(pages, 1):
+                    rendered_url = await self.html_render(
+                        load_tweet_card_template(), page_context,
+                        options=tweet_card_render_options(page_context),
+                    )
+                    image_comp = self.rendered_image_component(rendered_url)
+                    if image_comp is None:
+                        raise RuntimeError("html_render returned an empty image result")
+                    chain.append(image_comp)
+                    required_images.append(image_comp)
 
         link_comp = self.tweet_link_component(tweet_info, username)
         if link_comp is not None:

@@ -1,9 +1,11 @@
 """推文消息的拆分、发送、降级和集体转发服务。"""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from itertools import count
 from time import perf_counter
 from typing import Any
 
@@ -13,11 +15,20 @@ import astrbot.api.message_components as Comp
 from astrbot.api.message_components import Node, Nodes
 
 from ..twitter_diagnostics import anchor, exception_type_chain, reference
-from .platform_support import is_telegram_target
+from .platform_support import (
+    is_qq_official_target,
+    is_telegram_target,
+    meta_value,
+    platform_instances,
+)
 from .platform_send_backoff import PlatformRateLimited, PlatformSendBackoff
 from .subscription_service import DeliveredTweet, RecentDelivery, SkippedTweet, SubscriptionService
 from .telegram_album_service import TelegramAlbumService
 from .tweet_message_service import TranslationCycleState, TweetMessageChain, TweetMessageService
+
+
+TWEET_STATUS_URL_RE = re.compile(r"https://x\.com/i/status/\d+")
+QQ_OFFICIAL_MSG_SEQ = count(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +218,87 @@ class TweetDeliveryService:
         plain_chain, videos = self.split_plain_chain_and_videos(chain)
         return PreparedDelivery(plain_chain, videos)
 
+    @staticmethod
+    def split_qq_official_links(chain: list) -> tuple[TweetMessageChain, list[str]]:
+        """将帖子链接与正文分开，避免 QQ 官方 Markdown 标记混入图片消息。"""
+        linkless = TweetMessageChain(
+            required_images=getattr(chain, "required_images", ()),
+            group_as_single_node=getattr(chain, "group_as_single_node", False),
+        )
+        links: list[str] = []
+        for component in chain:
+            if not isinstance(component, Comp.Plain):
+                linkless.append(component)
+                continue
+            links.extend(TWEET_STATUS_URL_RE.findall(component.text))
+            text = TWEET_STATUS_URL_RE.sub("", component.text).rstrip()
+            if text.strip():
+                linkless.append(Comp.Plain(text))
+        return linkless, list(dict.fromkeys(links))
+
+    async def send_qq_official_markdown_links(
+        self, umo: str, links: list[str],
+    ) -> bool | None:
+        """通过 QQ 官方 API 发送可点击的 Markdown 查看原帖链接。"""
+        parts = umo.split(":", 2)
+        if len(parts) != 3:
+            return None
+        platform_id, message_type, session_id = (part.strip() for part in parts)
+        platform = next((
+            item for item in platform_instances(self.context)
+            if meta_value(item.meta(), "id") == platform_id
+            and meta_value(item.meta(), "name")
+            in {"qq_official", "qq_official_webhook"}
+        ), None)
+        if platform is None:
+            return None
+
+        api = None
+        for candidate in (
+            platform,
+            getattr(platform, "adapter", None),
+            getattr(platform, "platform", None),
+        ):
+            if candidate is None:
+                continue
+            api = getattr(candidate, "api", None)
+            if api is None:
+                client = getattr(candidate, "client", None) or getattr(
+                    candidate, "bot", None,
+                )
+                api = getattr(client, "api", None)
+            if api is not None:
+                break
+        if api is None:
+            return None
+
+        message_type = message_type.lower()
+        if message_type == "groupmessage":
+            method = getattr(api, "post_group_message", None)
+            target = {"group_openid": session_id}
+        elif message_type == "friendmessage":
+            method = getattr(api, "post_c2c_message", None)
+            target = {"openid": session_id}
+        else:
+            return None
+        if not callable(method):
+            return None
+
+        markdown = "\n".join(f"[查看原帖]({url})" for url in links)
+
+        async def send_markdown():
+            return await method(
+                **target,
+                msg_type=2,
+                markdown={"content": markdown},
+                msg_seq=next(QQ_OFFICIAL_MSG_SEQ),
+            )
+
+        result = await self.send_backoff.run(umo, send_markdown)
+        if result is False or result is None:
+            raise RuntimeError("QQ 官方 API 未确认查看原帖链接发送成功")
+        return True
+
     async def _send_message_checked(
         self,
         umo: str,
@@ -272,6 +364,42 @@ class TweetDeliveryService:
         """发送普通消息；媒体失败时优先补发文字，再逐图尝试。"""
         if not chain:
             return True
+        if is_qq_official_target(self.context, umo):
+            content_chain, post_links = self.split_qq_official_links(chain)
+            if post_links:
+                content_sent = (
+                    await self.send_plain_chain_resilient(
+                        umo, content_chain, on_primary_sent=on_primary_sent,
+                    )
+                    if content_chain else True
+                )
+                if not content_sent:
+                    return False
+                try:
+                    link_sent = await self.send_qq_official_markdown_links(
+                        umo, post_links,
+                    )
+                    if link_sent is None:
+                        await self._send_message_checked(
+                            umo, MessageChain(chain=[Comp.Plain("\n".join(post_links))]),
+                        )
+                    if not content_chain and on_primary_sent is not None:
+                        on_primary_sent()
+                except Exception as exc:
+                    if "不允许发送原生 markdown" in str(exc):
+                        try:
+                            await self._send_message_checked(
+                                umo,
+                                MessageChain(chain=[Comp.Plain("\n".join(post_links))]),
+                            )
+                            if not content_chain and on_primary_sent is not None:
+                                on_primary_sent()
+                            return True
+                        except Exception as fallback_exc:
+                            exc = fallback_exc
+                    logger.warning(f"QQ 官方机器人发送查看原帖链接失败: {exc}")
+                    return content_sent
+                return True
         required_images = getattr(chain, "required_images", ())
         # TG 已按组件发送。先确认必需截图，再发送链接和附加媒体，避免后者
         # 中断时丢失已经完整送达的正文回执，也避免失败后重发成功的截图。
@@ -767,7 +895,11 @@ class TweetDeliveryService:
                 record_sent()
                 return True
 
-            if self.settings.use_node and not is_telegram_target(self.context, umo):
+            if (
+                self.settings.use_node
+                and not is_telegram_target(self.context, umo)
+                and not is_qq_official_target(self.context, umo)
+            ):
                 try:
                     nodes, video_parts = self.split_chain_for_nodes(
                         chain,
@@ -930,8 +1062,11 @@ class TweetDeliveryService:
                 if not valid_tweets:
                     continue
 
-                if is_telegram_target(self.context, umo):
-                    # Telegram 会静默忽略 Nodes，按条发送并沿用真实回执契约。
+                if (
+                    is_telegram_target(self.context, umo)
+                    or is_qq_official_target(self.context, umo)
+                ):
+                    # Telegram 与 QQ 官方按条发送，沿用真实回执契约。
                     for cached_tweet in valid_tweets:
                         sent = await self.send_to_subscriber(
                             umo, cached_tweet.username, cached_tweet.tweet_info,

@@ -17,7 +17,12 @@ from astrbot.api.star import Context, Star, StarTools
 
 from .twitter_plugin.services.avatar_cache_service import AvatarCacheService
 from .twitter_plugin.services.link_preview_arbiter import claim_link_preview, is_qq_group_event
-from .twitter_plugin.services.platform_support import is_telegram_event, meta_value, platform_instances
+from .twitter_plugin.services.platform_support import (
+    is_qq_official_event,
+    is_telegram_event,
+    meta_value,
+    platform_instances,
+)
 from .twitter_plugin.services.polling_service import PollingService, PollingSettings
 from .twitter_plugin.services.subscription_service import SubscriptionService
 from .twitter_plugin.services.tweet_delivery_service import TweetDeliveryService, TweetDeliverySettings
@@ -842,12 +847,19 @@ class TwitterPlugin(Star):
         prepared = self.delivery_service.prepare_event_delivery(
             chain,
             nickname,
-            **({"use_node": False} if is_telegram_event(event) else {}),
+            **({"use_node": False} if (
+                is_telegram_event(event) or is_qq_official_event(event)
+            ) else {}),
         )
         if prepared.primary_chain:
             if is_telegram_event(event):
                 if not await self.delivery_service.send_telegram_tweet(
                     umo, prepared.primary_chain, username, tweet_info,
+                ):
+                    yield event.plain_result("推文主要内容发送失败，请稍后重试")
+            elif is_qq_official_event(event):
+                if not await self.delivery_service.send_plain_chain_resilient(
+                    umo, prepared.primary_chain,
                 ):
                     yield event.plain_result("推文主要内容发送失败，请稍后重试")
             else:
@@ -908,12 +920,19 @@ class TwitterPlugin(Star):
             prepared = self.delivery_service.prepare_event_delivery(
                 chain,
                 nickname,
-                **({"use_node": False} if is_telegram_event(event) else {}),
+                **({"use_node": False} if (
+                    is_telegram_event(event) or is_qq_official_event(event)
+                ) else {}),
             )
             if prepared.primary_chain:
                 if is_telegram_event(event):
                     if not await self.delivery_service.send_telegram_tweet(
                         umo, prepared.primary_chain, username, tweet_info,
+                    ) and report_errors:
+                        yield event.plain_result("推文主要内容发送失败，请稍后重试")
+                elif is_qq_official_event(event):
+                    if not await self.delivery_service.send_plain_chain_resilient(
+                        umo, prepared.primary_chain,
                     ) and report_errors:
                         yield event.plain_result("推文主要内容发送失败，请稍后重试")
                 else:
@@ -1005,6 +1024,7 @@ class TwitterPlugin(Star):
         if is_qq_group_event(event) and not await claim_link_preview(event):
             return
 
+        event.stop_event()
         async for result in self._handle_tweet_link(
             event,
             match,

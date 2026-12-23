@@ -310,6 +310,7 @@ def build_tweet_card_context(
     translate_model: str | None = None,
     theme: str = "dark",
     include_tweet_link: bool = True,
+    show_translations: bool = True,
 ) -> dict:
     """构建 html_render 使用的 Jinja 上下文。"""
     theme = _text(theme).lower()
@@ -317,14 +318,15 @@ def build_tweet_card_context(
         theme = "dark"
     author_username = _handle(tweet_info.get("username") or username)
     screen_name = _text(tweet_info.get("screen_name") or author_username)
+    rendered_translation = translated_text if show_translations else None
     text = _text(
-        translated_text if translated_text is not None else tweet_info.get("text")
+        rendered_translation if rendered_translation is not None else tweet_info.get("text")
     )
     quote = tweet_info.get("quote") or None
     retweet = tweet_info.get("retweet") or None
-    article = _article_context(tweet_info, translated_text is not None)
+    article = _article_context(tweet_info, rendered_translation is not None)
     if article:
-        text = _text(tweet_info.get("translated_article_lead") if translated_text is not None
+        text = _text(tweet_info.get("translated_article_lead") if rendered_translation is not None
                      else tweet_info.get("article_lead"))
     article_urls = _article_media_urls(article)
     media = _media_items(
@@ -348,7 +350,10 @@ def build_tweet_card_context(
     if quote:
         quote_username = _handle(quote.get("username"))
         quote_name = _text(quote.get("author") or quote_username)
-        quote_article = _article_context(quote, bool(quote.get("translated_text")))
+        quote_translated_text = (
+            quote.get("translated_text") if show_translations else None
+        )
+        quote_article = _article_context(quote, bool(quote_translated_text))
         quote_article_urls = _article_media_urls(quote_article)
         quote_media = _media_items(
             [u for u in quote.get("images") or [] if u not in quote_article_urls],
@@ -361,18 +366,20 @@ def build_tweet_card_context(
             "avatar": _text(quote.get("avatar")),
             "verified": bool(quote.get("verified")),
             "date": _text(quote.get("date")),
-            "text": _text(quote.get("translated_text") or quote.get("text")),
+            "text": _text(quote_translated_text or quote.get("text")),
             "article": quote_article,
             "media": quote_media,
             "media_class": _media_class(len(quote_media)),
         }
         if quote_article:
-            quote_context["text"] = _text(quote.get("translated_article_lead")
-                if quote.get("translated_text") else quote.get("article_lead"))
+            quote_context["text"] = _text(
+                quote.get("translated_article_lead")
+                if quote_translated_text else quote.get("article_lead")
+            )
 
-    quote_translated = bool((quote or {}).get("translated_text"))
+    quote_translated = show_translations and bool((quote or {}).get("translated_text"))
     translation_note = ""
-    if translate_model and (translated_text is not None or quote_translated):
+    if translate_model and (rendered_translation is not None or quote_translated):
         translation_note = f"由 {translate_model} 翻译自原文"
 
     return {

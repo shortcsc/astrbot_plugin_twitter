@@ -214,7 +214,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_telegram_video_max_size_mb` | `50` | Telegram 视频直发上限（MB），详见上方平台差异说明 |
 | `twitter_collective_forward` | `false` | 轮询结束后统一发送；QQ 打包为合并转发，Telegram 逐帖发送（需同时开启 `twitter_use_node`） |
 | `twitter_collective_max_authors` | `5` | QQ 集体转发单条消息最多包含的推主数，超出自动分组 |
-| `twitter_include_tweet_link` | `true` | 在轮询推送、测试和解析消息末尾附带原帖链接 |
+| `twitter_include_tweet_link` | `true` | 在轮询推送、测试和解析消息末尾附带短帖链接（`x.com/i/status/帖子ID`）；QQ 官方机器人单独发送可点击的“查看原帖” |
 
 ### 3. 内容过滤与工具
 
