@@ -116,7 +116,9 @@ class TwitterWebUIController:
         }
 
     def _supported_platforms(self, names=None) -> list[Any]:
-        names = names or {"aiocqhttp", "telegram"}
+        names = names or {
+            "aiocqhttp", "telegram", "qq_official", "qq_official_webhook",
+        }
         result = []
         for platform in platform_instances(self.context):
             try:
@@ -128,8 +130,19 @@ class TwitterWebUIController:
         return result
 
     async def _fetch_platform_groups(self, platform: Any) -> dict:
-        if meta_value(platform.meta(), "name") == "telegram":
+        platform_name = meta_value(platform.meta(), "name").casefold()
+        if platform_name == "telegram":
             return await self._fetch_telegram_groups(platform)
+        if platform_name in {"qq_official", "qq_official_webhook"}:
+            # QQ 官方机器人不提供通用群列表查询；已通过实际群消息保存的会话
+            # 会在 _build_overview 中按在线平台实例标记为可管理。
+            return {
+                "platform_id": meta_value(platform.meta(), "id"),
+                "platform_name": platform_name,
+                "available": True,
+                "error": None,
+                "groups": [],
+            }
         meta = platform.meta()
         platform_id = meta_value(meta, "id")
         platform_label = meta_value(meta, "name", "aiocqhttp")
@@ -316,6 +329,11 @@ class TwitterWebUIController:
                 if row["enabled"]:
                     active_relations += 1
 
+        active_platform_ids = {
+            str(source.get("platform_id") or "")
+            for source in group_sources
+            if source.get("available") and source.get("platform_id")
+        }
         groups_by_umo: dict[str, dict] = {}
         for source in group_sources:
             platform_id = source["platform_id"]
@@ -337,7 +355,7 @@ class TwitterWebUIController:
                 groups_by_umo.setdefault(umo, {
                     "umo": umo, "platform_id": parsed[0], "group_id": parsed[2],
                     "group_name": str(group.get("group_name") or f"群聊 {parsed[2]}"),
-                    "available": False, "subscriptions": [],
+                    "available": parsed[0] in active_platform_ids, "subscriptions": [],
                 })
 
         other_sessions = []
@@ -364,7 +382,7 @@ class TwitterWebUIController:
                         "platform_id": platform_id,
                         "group_id": session_id,
                         "group_name": f"群聊 {session_id}",
-                        "available": False,
+                        "available": platform_id in active_platform_ids,
                         "subscriptions": [],
                     },
                 )
