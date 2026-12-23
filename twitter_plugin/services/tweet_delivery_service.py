@@ -2,10 +2,12 @@
 
 import asyncio
 import re
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from itertools import count
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 
@@ -563,48 +565,78 @@ class TweetDeliveryService:
         umo: str,
         video_component: Comp.Video,
     ) -> bool:
-        """发送视频组件，失败时回退为链接。"""
+        """发送视频组件；QQ 官方机器人先下载到本地再上传，失败时回退为链接。"""
         started = perf_counter()
-        media_ref = reference(getattr(video_component, "file", "") or getattr(video_component, "url", ""))
-        try:
-            await self._send_message_checked(
-                umo,
-                MessageChain(chain=[video_component]),
-            )
-            return True
-        except PlatformRateLimited:
-            # 已明确拒收，不能再发送链接绕过冷却。
-            return False
-        except Exception as exc:
-            # 平台调用包含媒体准备与发送；异常链可识别 SDK 包装的 HTTP 超时。
-            logger.warning(
-                f"视频发送失败，回退为链接: stage=platform_send; "
-                f"elapsed={perf_counter() - started:.2f}s; causes={exception_type_chain(exc)}; "
-                f"{anchor('video.failed', target=reference(umo), media=media_ref)}"
-            )
-            video_url = getattr(video_component, "file", "") or getattr(
-                video_component,
-                "url",
-                "",
-            )
-            if video_url:
-                fallback_started = perf_counter()
-                try:
+        video_url = getattr(video_component, "file", "") or getattr(
+            video_component, "url", "",
+        )
+        media_ref = reference(video_url)
+
+        if is_qq_official_target(self.context, umo) and video_url:
+            local_path = ""
+            try:
+                max_bytes = max(
+                    1, int(self.messages.settings.video_max_size_mb)
+                ) * 1024 * 1024
+                video_data = await self.messages.twitter_api.download_media(
+                    str(video_url), timeout=60.0, max_bytes=max_bytes,
+                )
+                with tempfile.TemporaryDirectory(
+                    prefix="astrbot_twitter_video_",
+                ) as temp_dir:
+                    local_path = str(Path(temp_dir) / "tweet_video.mp4")
+                    Path(local_path).write_bytes(video_data)
+                    local_video = Comp.Video.fromFileSystem(local_path)
+                    if local_video is None:
+                        raise RuntimeError("无法创建本地视频消息组件")
                     await self._send_message_checked(
-                        umo,
-                        MessageChain(
-                            chain=[Comp.Plain(str(f"视频: {video_url}"))]
-                        ),
+                        umo, MessageChain(chain=[local_video]),
                     )
-                    logger.debug(anchor("video.link.sent", target=reference(umo), media=media_ref))
-                    return True
-                except Exception as fallback_exc:
-                    logger.error(
-                        f"视频与降级链接均发送失败: stage=send_video_link; "
-                        f"elapsed={perf_counter() - fallback_started:.2f}s; "
-                        f"causes={exception_type_chain(fallback_exc)}"
-                    )
-            return False
+                return True
+            except PlatformRateLimited:
+                return False
+            except Exception as exc:
+                logger.warning(
+                    f"QQ 官方机器人本地视频下载/上传失败，回退为链接: "
+                    f"elapsed={perf_counter() - started:.2f}s; "
+                    f"causes={exception_type_chain(exc)}; "
+                    f"{anchor('video.failed', target=reference(umo), media=media_ref)}"
+                )
+        else:
+            try:
+                await self._send_message_checked(
+                    umo, MessageChain(chain=[video_component]),
+                )
+                return True
+            except PlatformRateLimited:
+                # 已明确拒收，不能再发送链接绕过冷却。
+                return False
+            except Exception as exc:
+                logger.warning(
+                    f"视频发送失败，回退为链接: stage=platform_send; "
+                    f"elapsed={perf_counter() - started:.2f}s; "
+                    f"causes={exception_type_chain(exc)}; "
+                    f"{anchor('video.failed', target=reference(umo), media=media_ref)}"
+                )
+
+        if video_url:
+            fallback_started = perf_counter()
+            try:
+                await self._send_message_checked(
+                    umo,
+                    MessageChain(chain=[Comp.Plain(str(f"视频: {video_url}"))]),
+                )
+                logger.debug(
+                    anchor("video.link.sent", target=reference(umo), media=media_ref)
+                )
+                return True
+            except Exception as fallback_exc:
+                logger.error(
+                    f"视频与降级链接均发送失败: stage=send_video_link; "
+                    f"elapsed={perf_counter() - fallback_started:.2f}s; "
+                    f"causes={exception_type_chain(fallback_exc)}"
+                )
+        return False
 
     async def send_prepared_videos(
         self,
