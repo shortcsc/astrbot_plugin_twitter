@@ -78,16 +78,16 @@ async def test_mixed_qq_and_telegram_delivery_use_separate_limits(plugin_env, co
         ])
         assert all(results)
     assert not any(isinstance(part, Video) for umo, chain in calls if umo == TG_GROUP for part in chain)
-    assert sum(isinstance(part, Video) for umo, chain in calls if umo == qq for part in chain) == 2
+    assert sum(isinstance(part, Video) for umo, chain in calls if umo == qq for part in chain) == 1
     assert plugin.message_service.settings.video_max_size_mb == 256
     if mode != "screenshot":
         tg_text = "\n".join(getattr(part, "text", "") for umo, chain in calls if umo == TG_GROUP for part in chain)
-        assert "超过 50 MB" in tg_text and MAIN_VIDEO in tg_text and QUOTE_VIDEO in tg_text
+        assert "超过 50 MB" in tg_text and MAIN_VIDEO in tg_text and QUOTE_VIDEO not in tg_text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["test", "parse"])
-@pytest.mark.parametrize("limit,expected_videos", [(50, 0), (100, 2)])
+@pytest.mark.parametrize("limit,expected_videos", [(50, 0), (100, 1)])
 async def test_telegram_commands_use_configured_limit(plugin_env, command, limit, expected_videos):
     module, make, _data, calls, _fail = plugin_env
     plugin = module.TwitterPlugin(make().context, {"message_format": {
@@ -113,7 +113,7 @@ async def test_telegram_commands_use_configured_limit(plugin_env, command, limit
     assert sum(isinstance(part, Video) for _umo, chain in calls for part in chain) == expected_videos
     if not expected_videos:
         text = "\n".join(getattr(part, "text", "") for _umo, chain in calls for part in chain)
-        assert "超过 50 MB" in text and MAIN_VIDEO in text and QUOTE_VIDEO in text
+        assert "超过 50 MB" in text and MAIN_VIDEO in text and QUOTE_VIDEO not in text
 
 
 @pytest.mark.asyncio

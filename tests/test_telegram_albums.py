@@ -107,7 +107,7 @@ async def test_link_switch_controls_album_caption(albums, enabled):
 @pytest.mark.parametrize("extra_media", [False, True])
 @pytest.mark.parametrize("pre_download", [False, True])
 @pytest.mark.parametrize("no_text", [False, True])
-async def test_existing_image_selection_quote_order_and_download_are_preserved(
+async def test_image_selection_excludes_quoted_media_and_preserves_download(
     albums, mode, extra_media, pre_download, no_text,
 ):
     plugin, _data, _ordinary, sent, converted, _client, _chain = albums
@@ -132,12 +132,12 @@ async def test_existing_image_selection_quote_order_and_download_are_preserved(
     original = await plugin.message_service.build_message_chain("tester", tweet)
     selected = [part for part in original if isinstance(part, Image)]
     has_card = mode == "screenshot" and not no_text
-    assert len(selected) == (int(has_card) + (2 if extra_media else 0))
+    assert len(selected) == (int(has_card) + (1 if extra_media else 0))
     assert await plugin.delivery_service.send_telegram_tweet(TG_GROUP, original, "tester", tweet)
     assert converted == selected
     media = selected[int(has_card):]
     sources = [getattr(part, "data", None) if pre_download else part.file for part in media]
-    expected = ["https://img.test/main.png", "https://img.test/quote.png"] if extra_media else []
+    expected = ["https://img.test/main.png"] if extra_media else []
     assert sources == ([source.encode() for source in expected] if pre_download else expected)
     assert bool(sent) == bool(selected)
 

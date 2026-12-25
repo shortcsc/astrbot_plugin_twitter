@@ -10,7 +10,7 @@ from support.fakes import Plain, MediaImage as Image, Video, Nodes, _delivery_co
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["text", "screenshot"])
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_both_message_modes_keep_main_media_before_quote(media_plugin_module, mode, enabled):
+async def test_both_message_modes_only_send_main_media_for_quotes(media_plugin_module, mode, enabled):
     async def render(*_args, **_kwargs):
         return "https://example.com/card.png"
 
@@ -33,19 +33,63 @@ async def test_both_message_modes_keep_main_media_before_quote(media_plugin_modu
     media = [component.file for component in chain if isinstance(component, (Image, Video))]
     expected = ["https://example.com/card.png"] if mode == "screenshot" else []
     if enabled:
-        expected += ["https://example.com/main.jpg", "https://example.com/main.mp4",
-                     "https://example.com/quote.jpg", "https://example.com/quote.mp4"]
+        expected += ["https://example.com/main.jpg", "https://example.com/main.mp4"]
     assert media == expected
     if mode == "text" and enabled:
-        assert [type(component) for component in chain] == [Plain, Image, Video, Plain, Image, Video]
+        assert [type(component) for component in chain] == [Plain, Image, Video, Plain]
         assert "正文" in chain[0].text and "引用" not in chain[0].text
         assert "引用" in chain[3].text
         nodes, videos = media_plugin_module.TweetDeliveryService.split_chain_for_nodes(chain, "Tester")
         assert len(nodes) == 1
-        assert [type(component) for component in nodes[0].content] == [Plain, Image, Plain, Image]
-        assert [video.file for video in videos] == [
-            "https://example.com/main.mp4", "https://example.com/quote.mp4",
-        ]
+        assert [type(component) for component in nodes[0].content] == [Plain, Image, Plain]
+        assert [video.file for video in videos] == ["https://example.com/main.mp4"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "screenshot"])
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("kind", ["original", "quote", "retweet", "retweet_quote"])
+async def test_separate_media_only_for_monitored_authors_own_post(
+    media_plugin_module, mode, enabled, kind,
+):
+    checked = []
+    contexts = []
+
+    async def render(_template, context, **_kwargs):
+        contexts.append(context)
+        return "https://example.com/card.png"
+
+    class API:
+        async def get_remote_file_size(self, url):
+            checked.append(url)
+            return 1
+
+    service = media_plugin_module.TweetMessageService(
+        object(), API(), render, _message_settings(
+            media_plugin_module, text_render_mode=mode, send_media_separately=enabled,
+            pre_download_media=False,
+        ),
+    )
+    tweet = {"username": "author", "text": "main", "images": ["https://example.com/main.jpg"],
+             "videos": ["https://example.com/main.mp4"]}
+    if kind in ("quote", "retweet_quote"):
+        tweet["quote"] = {"username": "quoted", "text": "quote", "images": ["https://example.com/quote.jpg"],
+                          "videos": ["https://example.com/quote.mp4"]}
+    if kind in ("retweet", "retweet_quote"):
+        tweet["retweet"] = {"retweeter_username": "tester"}
+
+    chain = await service.build_message_chain("tester", tweet)
+    media = [part.file for part in chain if isinstance(part, (Image, Video))]
+    expected = ["https://example.com/card.png"] if mode == "screenshot" else []
+    send_own = enabled and kind in ("original", "quote")
+    if send_own:
+        expected += ["https://example.com/main.jpg", "https://example.com/main.mp4"]
+    assert media == expected
+    assert checked == (["https://example.com/main.mp4"] if send_own else [])
+    if mode == "screenshot":
+        assert contexts  # 原帖媒体仍参与截图渲染。
+        if kind in ("quote", "retweet_quote"):
+            assert contexts[0]["tweet"]["quote"]["media"]
 
 
 @pytest.mark.asyncio
@@ -546,7 +590,7 @@ async def test_text_layout_keeps_retweet_quote_and_translation_paragraphs(
         "正文译文\n\n（由 model 翻译自原文）\n\n"
         "@author (Author) 引用了 @quoted (Quoted) 的帖子\n\n"
         "引用译文\n\n（由 model 翻译自原文）\n\n"
-        "https://x.com/author/status/123"
+        "https://x.com/i/status/123"
     )
 
 
@@ -742,7 +786,7 @@ async def test_translation_credit_stays_with_body_before_images(media_plugin_mod
     )
     nodes, _ = media_plugin_module.TweetDeliveryService.split_chain_for_nodes(chain, "Tester")
     assert len(nodes) == 1
-    assert [type(component) for component in nodes[0].content] == [Plain, Image, Plain, Image]
+    assert [type(component) for component in nodes[0].content] == [Plain, Image, Plain]
     for index, translated in ((0, part in ("main", "both")), (2, part in ("quote", "both"))):
         text = nodes[0].content[index].text
         assert ("（由 X 翻译自原文）" in text) is translated

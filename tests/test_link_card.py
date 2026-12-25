@@ -90,19 +90,16 @@ async def test_text_chain_order_and_single_node_grouping(media_plugin_module):
         Plain,
         Image,
         Plain,
-        Image,
-        Plain,
     ]
     assert "主帖正文" in chain[0].text
     assert chain[1].file == "https://example.com/main.jpg"
     assert "引用正文" in chain[2].text
-    assert chain[3].file == "https://example.com/quote.jpg"
-    assert "酔葵とまい｜紫藤唯" in chain[4].text
-    assert "shito1825.fanbox.cc" in chain[4].text
-    assert "https://shito1825.fanbox.cc/posts/13034553" in chain[4].text
-    assert "引用卡片不应展示" not in chain[4].text
-    assert chain[5].file == _sample_card()["image"]
-    assert chain[6].text.strip() == "https://x.com/author/status/200"
+    assert "酔葵とまい｜紫藤唯" in chain[2].text
+    assert "shito1825.fanbox.cc" in chain[2].text
+    assert "https://shito1825.fanbox.cc/posts/13034553" in chain[2].text
+    assert "引用卡片不应展示" not in chain[2].text
+    assert chain[3].file == _sample_card()["image"]
+    assert chain[4].text.strip() == "https://x.com/i/status/200"
     assert service.tweet_has_media({"card": _sample_card(), "images": [], "videos": []}) is False
 
 

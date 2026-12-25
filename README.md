@@ -208,7 +208,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_no_text` | `false` | 推文含媒体时不输出文字正文 |
 | `twitter_text_render_mode` | `text` | `text` 文字推送，或 `screenshot` 仿 X 时间线截图 |
 | `twitter_screenshot_theme` | `dark` | 截图主题：`dark` 暗色或 `light` 亮色（仅截图模式生效） |
-| `twitter_send_media_separately` | `true` | 在正文或截图之外继续发送原图、视频及降级链接；关闭后仅保留正文或截图内预览 |
+| `twitter_send_media_separately` | `true` | 单独发送监控账号自己发布的图片、视频及降级链接；转帖和引用的原帖媒体不单独发送，截图内预览保留 |
 | `twitter_image_quality` | `orig` | 图片清晰度：`orig` 原图，或 `large` 缩略图 |
 | `twitter_video_max_size_mb` | `256` | QQ 等非 Telegram 平台视频直发上限（MB），超限改发链接 |
 | `twitter_telegram_video_max_size_mb` | `50` | Telegram 视频直发上限（MB），详见上方平台差异说明 |

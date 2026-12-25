@@ -548,7 +548,9 @@ class TweetMessageService:
                 or self._text_contains_url(rendered, card["url"])
             )
         )
-        can_send_thumbnail = card["image"] and self.settings.send_media_separately
+        can_send_thumbnail = (
+            card["image"] and self.settings.send_media_separately and not tweet_info.get("retweet")
+        )
 
         # 正文已含卡片链接且会直接发送缩略图时，不再把外部站点标题/域名（如 pixivFANBOX）拼进正文。
         if not (url_in_text and can_send_thumbnail):
@@ -627,10 +629,7 @@ class TweetMessageService:
             if translate_model and translated_text is not None:
                 append_text_section(f"（由 {translate_model} 翻译自原文）")
 
-        await self.append_media_components(
-            chain, tweet_info.get("images") or [], tweet_info.get("videos") or [],
-            video_max_size_mb=video_max_size_mb,
-        )
+        await self.append_tweet_media(chain, tweet_info, video_max_size_mb=video_max_size_mb)
 
         if quote:
             quote_author_username = str(quote.get("username") or "")
@@ -645,11 +644,6 @@ class TweetMessageService:
                 append_text_section(quote_text)
                 if translate_model and quote.get("translated_text"):
                     append_text_section(f"（由 {translate_model} 翻译自原文）")
-            await self.append_media_components(
-                chain, quote.get("images") or [], quote.get("videos") or [],
-                context_label="引用推文",
-                video_max_size_mb=video_max_size_mb,
-            )
 
         await self.append_card_section(
             chain, tweet_info, rendered_text=text, text_emitted=text_emitted,
@@ -830,14 +824,13 @@ class TweetMessageService:
     async def append_tweet_media(
         self, chain: list, tweet_info: dict, *, video_max_size_mb: int | None = None,
     ) -> None:
-        """按主帖、引用帖的顺序追加截图外的附加媒体。"""
-        for part, label in ((tweet_info, "推文"), (tweet_info.get("quote"), "引用推文")):
-            if part:
-                await self.append_media_components(
-                    chain, part.get("images") or [], part.get("videos") or [],
-                    context_label=label,
-                    video_max_size_mb=video_max_size_mb,
-                )
+        """仅追加主帖作者自己的媒体，转帖和引用原帖的媒体保留在截图中。"""
+        if tweet_info.get("retweet"):
+            return
+        await self.append_media_components(
+            chain, tweet_info.get("images") or [], tweet_info.get("videos") or [],
+            video_max_size_mb=video_max_size_mb,
+        )
 
     async def prepare_screenshot_media(self, tweet_info: dict) -> dict:
         """头像始终走缓存，其他截图媒体仍按原代理预下载开关处理。"""
