@@ -89,7 +89,7 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: .
 .session-meta { color: var(--text-muted); font-size: 10px; overflow-wrap: anywhere; }
 .session-count, .count-badge { background: var(--page-bg); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .availability-mark { color: var(--warning); }
-.detail-view { min-width: 0; padding: 26px 28px; }
+.detail-view { min-width: 0; padding: 26px 28px; container-type: inline-size; }
 .detail-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 24px; }
 .detail-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; flex-shrink: 0; }
 .detail-heading { min-width: 0; }
@@ -115,7 +115,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .subscription-tools button { flex-shrink: 0; }
 .author-search { width: 200px; min-width: 0; }
 .author-search input { font-size: 12px; padding: 8px 12px; background: var(--surface-subtle); }
-.subscription-row { display: grid; grid-template-columns: minmax(110px, 1fr) repeat(3, auto) 30px; align-items: center; gap: 22px; border-bottom: 1px solid var(--border); padding: 16px 4px; }
+.subscription-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) 30px; align-items: center; gap: 16px; border-bottom: 1px solid var(--border); padding: 16px 4px; }
+.subscription-switches { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
 .subscription-row:hover { background: var(--surface-subtle); }
 .author-cell { display: flex; align-items: center; min-width: 0; gap: 12px; }
 .author-avatar { display: grid; place-items: center; background: var(--surface-active); color: var(--accent); font-weight: 650; border-radius: 12px; width: 38px; height: 38px; flex-shrink: 0; font-size: 16px; }
@@ -136,6 +137,12 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .switch-field { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .remove-button { border: 0; background: transparent; border-radius: 7px; font-size: 20px; color: var(--text-muted); width: 30px; height: 32px; }
 .remove-button:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+@container (max-width: 680px) {
+  .subscription-row { grid-template-columns: minmax(0, 1fr) 30px; gap: 12px; }
+  .subscription-row .author-cell { grid-column: 1; grid-row: 1; }
+  .subscription-switches { grid-column: 1 / -1; grid-row: 2; }
+  .subscription-row .remove-button { grid-column: 2; grid-row: 1; }
+}
 .detail-empty, .list-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 50px 20px; color: var(--text-muted); }
 .detail-empty strong, .list-empty strong { color: var(--text); font-weight: 600; }
 .detail-empty span, .list-empty span { font-size: 12px; }
@@ -217,10 +224,9 @@ progress { display: block; width: 100%; height: 6px; accent-color: var(--accent)
   .subscription-tools { width: 100%; }
   .author-search { max-width: none; width: 100%; }
   .subscription-list { display: grid; gap: 12px; }
-  .subscription-row { grid-template-columns: repeat(3, minmax(0, 1fr)) 30px; gap: 12px 8px; border: 1px solid var(--border); border-radius: 12px; padding: 14px 12px; }
-  .author-cell { grid-column: 1 / -1; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-  .switch-field { flex-direction: column; align-items: flex-start; gap: 8px; min-height: 44px; }
-  .remove-button { height: 44px; }
+  .subscription-row { border: 1px solid var(--border); border-radius: 12px; padding: 14px 12px; }
+  .subscription-switches { border-top: 1px solid var(--border); padding-top: 12px; }
+  .subscription-row .remove-button { height: 36px; }
   dialog { padding: 20px; border-radius: 16px; }
   .batch-options { gap: 12px; }
   .batch-options .muted { margin-left: 0; }

@@ -139,6 +139,9 @@ async def test_recent_history_records_only_actual_session_success(
     }}}
 
     class Subscriptions:
+        async def get_session_settings(self):
+            return {}
+
         async def get_all(self):
             return subscriptions_data
 

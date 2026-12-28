@@ -15,6 +15,7 @@ from ..twitter_diagnostics import anchor, reference
 KV_SUBS_KEY = "twitter_subs"
 KV_RETWEET_DEDUP_KEY = "twitter_retweet_dedup_seen"
 KV_TELEGRAM_GROUPS_KEY = "twitter_telegram_groups"
+KV_SESSION_SETTINGS_KEY = "twitter_session_settings"
 RETWEET_DEDUP_MAX_ITEMS = 500
 PROCESSED_TWEET_MAX_ITEMS = 500
 PENDING_TWEET_MAX_ITEMS = 500
@@ -83,6 +84,16 @@ class SubscriptionService:
         """获取不会被并发写入影响的订阅快照。"""
         async with self._lock:
             return copy.deepcopy(await self.get_all())
+
+    async def get_session_settings(self) -> dict:
+        data = await self._get_kv_data(KV_SESSION_SETTINGS_KEY, {})
+        return copy.deepcopy(data) if isinstance(data, dict) else {}
+
+    async def set_session_original(self, umo: str, enabled: bool) -> None:
+        async with self._lock:
+            settings = await self.get_session_settings()
+            settings[umo] = {**settings.get(umo, {}), "send_original": enabled}
+            await self._put_kv_data(KV_SESSION_SETTINGS_KEY, settings)
 
     async def get_telegram_groups(self) -> dict:
         """独立保存手动添加的群，即使还没有推主订阅也能在列表中显示。"""
@@ -369,6 +380,7 @@ class SubscriptionService:
                 "enabled": "status",
                 "r18": "r18",
                 "media_only": "media",
+                "no_separate_media": "no_separate_media",
             }
             for field, value in changes.items():
                 target = field_map.get(field)

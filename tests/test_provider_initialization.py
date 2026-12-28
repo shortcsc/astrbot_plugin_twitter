@@ -40,14 +40,21 @@ def subscription_list_query(provider_plugin_module):
             get_kv, put_kv, object(), lambda: False
         )
 
-        async def query(umo="session"):
+        async def query(umo="session", platform="aiocqhttp"):
+            stopped = []
             event = types.SimpleNamespace(
                 unified_msg_origin=umo,
+                get_platform_name=lambda: platform,
+                stop_event=lambda: stopped.append(True),
                 plain_result=lambda text: text,
                 chain_result=lambda chain: MessageChain(chain=chain),
                 get_self_id=lambda: "123456789",
             )
             results = [result async for result in plugin.list_follows(event)]
+            assert stopped == [True]
+            if platform in {"qq_official", "qq_official_webhook"}:
+                assert store == original
+                return results
             assert len(results) == 1
             assert store == original
             return results[0]
@@ -55,6 +62,16 @@ def subscription_list_query(provider_plugin_module):
         return query
 
     return make_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["qq_official", "qq_official_webhook"])
+async def test_qq_official_subscription_list_uses_plain_chunks(subscription_list_query, platform):
+    query = subscription_list_query(115)
+    results = await query(platform=platform)
+    assert len(results) > 1
+    assert all(isinstance(result, str) for result in results)
+    assert sum(len(re.findall(r"^\d+\. 🟢 @u\d+", result, re.MULTILINE)) for result in results) == 115
 
 
 @pytest.mark.asyncio

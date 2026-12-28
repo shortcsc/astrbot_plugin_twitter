@@ -184,10 +184,11 @@ function subscriptionRow(session, subscription) {
         el("span", { class: "author-name" }, subscription.screen_name),
         el("span", { class: "author-handle" }, `@${subscription.username} `,
           el("span", { class: "history-link" }, "最近推送 ↗")))),
-    ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"]].map(([field, label]) =>
-      el("label", { class: "switch-field" },
-        el("input", { type: "checkbox", "data-subscription-field": field,
-          ...target, checked: Boolean(subscription[field]) }), el("span", {}, label))),
+    el("div", { class: "subscription-switches" },
+      ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"], ["no_separate_media", "不单独发媒体"]].map(([field, label]) =>
+        el("label", { class: "switch-field" },
+          el("input", { type: "checkbox", "data-subscription-field": field,
+            ...target, checked: Boolean(subscription[field]) }), el("span", {}, label)))),
     el("button", { class: "remove-button", type: "button", "data-remove-subscription": true,
       ...target, "data-screen-name": subscription.screen_name, title: "移除订阅",
       "aria-label": `移除 @${subscription.username}` }, "×"));
@@ -207,6 +208,9 @@ function renderDetail() {
     ? el("label", { class: "group-switch" },
       el("input", { id: "group-status", type: "checkbox", "data-umo": session.umo, checked: allEnabled }),
       el("span", {}, "全部推送")) : null;
+  const originalSwitch = el("label", { class: "group-switch", title: "关闭后优先发送译文；翻译失败时回退原文" },
+    el("input", { id: "session-original", type: "checkbox", "data-umo": session.umo,
+      checked: session.send_original !== false }), el("span", {}, "发送原语言内容"));
   const removeGroup = isGroup && session.manually_added && !session.subscriptions.length
     ? el("button", { class: "secondary-button delete-group-button", type: "button",
       "data-remove-telegram-group": true, "data-umo": session.umo }, "删除群组") : null;
@@ -235,7 +239,7 @@ function renderDetail() {
       el("div", { class: "detail-heading" }, el("h2", {}, name),
         el("p", {}, el("span", { class: "type-badge" }, isGroup ? "群聊" : "其他会话"),
           `${id} · ${session.platform_id}`)),
-      el("div", { class: "detail-actions" }, groupSwitch, clearGroup, removeGroup)),
+      el("div", { class: "detail-actions" }, originalSwitch, groupSwitch, clearGroup, removeGroup)),
     ...(addSection ? [addSection] : []),
     el("section", { class: "subscription-section" },
       el("div", { class: "subscription-heading" },
@@ -528,6 +532,12 @@ elements.detailView.addEventListener("change", async (event) => {
       },
       "订阅选项已保存",
     );
+    return;
+  }
+  if (event.target.id === "session-original") {
+    await saveAndReload("settings/session-original", {
+      umo: event.target.dataset.umo, enabled: event.target.checked,
+    }, "会话原语言设置已保存");
     return;
   }
   if (event.target.id === "group-status") {

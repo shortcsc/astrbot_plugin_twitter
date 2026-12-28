@@ -42,6 +42,7 @@ class TwitterWebUIController:
                 ["POST"],
                 "修改 Twitter 轮询间隔",
             ),
+            ("settings/session-original", self.save_session_original, ["POST"], "设置会话原文发送"),
             (
                 "subscriptions/add",
                 self.add_subscription,
@@ -112,6 +113,7 @@ class TwitterWebUIController:
             "enabled": bool(sub.get("status", True)),
             "r18": bool(sub.get("r18", False)),
             "media_only": bool(sub.get("media", False)),
+            "no_separate_media": bool(sub.get("no_separate_media", False)),
             "since_id": str(author.get("since_id") or ""),
         }
 
@@ -305,10 +307,11 @@ class TwitterWebUIController:
         return f"{labels.get(message_type, message_type)} {session_id}"
 
     async def _build_overview(self) -> dict:
-        subs, group_sources, registered = await asyncio.gather(
+        subs, group_sources, registered, session_settings = await asyncio.gather(
             self.plugin.subscription_service.get_snapshot(),
             self._load_group_sources(),
             self.plugin.subscription_service.get_telegram_groups(),
+            self.plugin.subscription_service.get_session_settings(),
         )
 
         session_subscriptions: dict[str, list[dict]] = {}
@@ -401,9 +404,11 @@ class TwitterWebUIController:
 
         groups = list(groups_by_umo.values())
         for group in groups:
+            group["send_original"] = bool((session_settings.get(group["umo"]) or {}).get("send_original", True))
             group["manually_added"] = group["umo"] in registered
             group["subscriptions"].sort(key=lambda row: row["username"].casefold())
         for session in other_sessions:
+            session["send_original"] = bool((session_settings.get(session["umo"]) or {}).get("send_original", True))
             session["subscriptions"].sort(
                 key=lambda row: row["username"].casefold()
             )
@@ -475,6 +480,19 @@ class TwitterWebUIController:
         )
         if platform is None:
             return "未找到对应的 QQ 或 Telegram 平台实例", 400
+
+        if meta_value(platform.meta(), "name").casefold() in {"qq_official", "qq_official_webhook"}:
+            # QQ 官方平台无法枚举群列表，仅允许管理已经建立订阅的群会话。
+            subs = await self.plugin.subscription_service.get_snapshot()
+            umo = ":".join(parsed_umo)
+            if any(
+                isinstance(author, dict)
+                and isinstance(author.get("subscribers"), dict)
+                and umo in author["subscribers"]
+                for author in subs.values()
+            ):
+                return None
+            return "请先在目标 QQ 群内通过指令建立订阅", 400
 
         if meta_value(platform.meta(), "name") == "telegram":
             # Bot API 不能枚举或验证任意话题，话题只能从已建立的订阅中选择。
@@ -659,7 +677,7 @@ class TwitterWebUIController:
             return error_response("推主用户名格式不正确", status_code=400)
 
         changes = {}
-        for field in ("enabled", "r18", "media_only"):
+        for field in ("enabled", "r18", "media_only", "no_separate_media"):
             if field not in payload:
                 continue
             if type(payload[field]) is not bool:
@@ -676,6 +694,19 @@ class TwitterWebUIController:
         if not result["ok"]:
             return error_response("没有找到这条订阅", status_code=404)
         return json_response({"saved": True, "username": result["username"]})
+
+    async def save_session_original(self):
+        payload = await self._payload()
+        if payload is None or self._parse_umo(payload.get("umo")) is None:
+            return error_response("会话 UMO 格式不正确", status_code=400)
+        enabled = payload.get("enabled")
+        if type(enabled) is not bool:
+            return error_response("enabled 必须是布尔值", status_code=400)
+        overview = await self._build_overview()
+        if not any(row["umo"] == payload["umo"] for row in overview["groups"] + overview["other_sessions"]):
+            return error_response("没有找到这个会话", status_code=404)
+        await self.plugin.subscription_service.set_session_original(payload["umo"], enabled)
+        return json_response({"saved": True})
 
     async def update_group_status(self):
         payload = await self._payload()

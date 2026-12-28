@@ -121,8 +121,8 @@ async def test_simultaneous_paired_accounts_parse_once(make_plugin):
 
     assert reactions.users[1, CLAIM] & reactions.users[1, CANDIDATE] == {LOW, HIGH}
     assert results == [[], [(str(LOW), "123", False)]]
-    for event in events:
-        event.stop_event.assert_not_called()
+    events[0].stop_event.assert_not_called()
+    events[1].stop_event.assert_called_once()
 
 
 @pytest.mark.asyncio

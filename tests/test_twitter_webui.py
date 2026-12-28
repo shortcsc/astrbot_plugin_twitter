@@ -50,13 +50,14 @@ async def test_registers_routes_and_builds_multi_bot_overview(webui_module):
     context = FakeContext([platform_a, platform_b])
     controller = webui_module.TwitterWebUIController(FakePlugin(subs), context)
 
-    assert len(context.routes) == 10
+    assert len(context.routes) == 11
     assert {route for route, *_rest in context.routes} == {
         "/astrbot_plugin_twitter/overview",
         "/astrbot_plugin_twitter/groups/telegram/add",
         "/astrbot_plugin_twitter/groups/telegram/remove",
         "/astrbot_plugin_twitter/subscriptions/recent",
         "/astrbot_plugin_twitter/settings/poll-interval",
+        "/astrbot_plugin_twitter/settings/session-original",
         "/astrbot_plugin_twitter/subscriptions/add",
         "/astrbot_plugin_twitter/subscriptions/update",
         "/astrbot_plugin_twitter/subscriptions/group-status",
@@ -113,6 +114,28 @@ async def test_group_list_failure_keeps_existing_group_with_fallback_name(
     assert payload["group_sources"][0]["available"] is False
     assert payload["groups"][0]["group_name"] == "群聊 100"
     assert payload["groups"][0]["available"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform_name", ["qq_official", "qq_official_webhook"])
+async def test_qq_official_existing_group_can_add_without_group_list(webui_module, platform_name):
+    platform = FakePlatform("qq-bot", name=platform_name)
+    umo = "qq-bot:GroupMessage:abc123"
+    plugin = FakePlugin({"alice": {"subscribers": {umo: {"status": True}}}})
+    controller = webui_module.TwitterWebUIController(plugin, FakeContext([platform]))
+
+    overview, status = await controller.overview()
+    assert status == 200
+    assert overview["groups"][0]["available"] is True
+    webui_module.fake_request.payload = {"umo": umo, "username": "tester"}
+    _payload, status = await controller.add_subscription()
+    assert status == 200
+    assert plugin.last_add[0] == umo
+    assert platform.client.calls == 0
+
+    webui_module.fake_request.payload = {"umo": "qq-bot:GroupMessage:unknown", "username": "tester"}
+    _payload, status = await controller.add_subscription()
+    assert status == 400
 
 
 @pytest.mark.asyncio

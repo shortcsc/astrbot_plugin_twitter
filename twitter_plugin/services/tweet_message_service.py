@@ -31,10 +31,12 @@ HtmlRender = Callable[..., Awaitable[str]]
 class TweetMessageChain(list):
     """保留节点分组方式与正文截图身份，用于发送及送达确认。"""
 
-    def __init__(self, components=(), *, required_images=(), group_as_single_node=False):
+    def __init__(self, components=(), *, required_images=(), group_as_single_node=False, media_source=None, link_source=None):
         super().__init__(components)
         self.required_images = tuple(required_images)
         self.group_as_single_node = group_as_single_node
+        self.media_source = media_source
+        self.link_source = link_source
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,17 @@ class TweetMessageService:
             return True
         quote = tweet_info.get("quote") or {}
         return bool(quote.get("images") or quote.get("videos"))
+
+    def separate_media_enabled(self, sub_config: dict | None = None) -> bool:
+        """全局允许且当前订阅未关闭时，才单独发送媒体。"""
+        return self.settings.send_media_separately and not (sub_config or {}).get("no_separate_media", False)
+
+    def has_separately_sendable_media(self, tweet_info: dict, sub_config: dict | None = None) -> bool:
+        """仅允许独立发送主帖作者自己的媒体。"""
+        return bool(
+            self.separate_media_enabled(sub_config) and not tweet_info.get("retweet")
+            and (tweet_info.get("images") or tweet_info.get("videos"))
+        )
 
     @staticmethod
     def is_stream_video_url(video_url: str) -> bool:
@@ -532,6 +545,7 @@ class TweetMessageService:
         *,
         rendered_text: str,
         text_emitted: bool = True,
+        sub_config: dict | None = None,
     ) -> None:
         """在文字模式消息链中追加主帖链接卡片的文字与缩略图。"""
         card = effective_link_card(tweet_info)
@@ -549,7 +563,7 @@ class TweetMessageService:
             )
         )
         can_send_thumbnail = (
-            card["image"] and self.settings.send_media_separately and not tweet_info.get("retweet")
+            card["image"] and self.separate_media_enabled(sub_config) and not tweet_info.get("retweet")
         )
 
         # 正文已含卡片链接且会直接发送缩略图时，不再把外部站点标题/域名（如 pixivFANBOX）拼进正文。
@@ -629,7 +643,7 @@ class TweetMessageService:
             if translate_model and translated_text is not None:
                 append_text_section(f"（由 {translate_model} 翻译自原文）")
 
-        await self.append_tweet_media(chain, tweet_info, video_max_size_mb=video_max_size_mb)
+        await self.append_tweet_media(chain, tweet_info, sub_config=sub_config, video_max_size_mb=video_max_size_mb)
 
         if quote:
             quote_author_username = str(quote.get("username") or "")
@@ -646,7 +660,7 @@ class TweetMessageService:
                     append_text_section(f"（由 {translate_model} 翻译自原文）")
 
         await self.append_card_section(
-            chain, tweet_info, rendered_text=text, text_emitted=text_emitted,
+            chain, tweet_info, rendered_text=text, text_emitted=text_emitted, sub_config=sub_config,
         )
 
         if tweet_id and self.settings.include_tweet_link:
@@ -691,6 +705,21 @@ class TweetMessageService:
         return Comp.Image.fromFileSystem(rendered_url)
 
     async def build_message_chain(
+        self, username: str, tweet_info: dict, sub_config: dict | None = None,
+        translated_text: str | None = None, translate_model: str | None = None,
+        *, video_max_size_mb: int | None = None,
+    ) -> list:
+        chain = await self._build_message_chain(
+            username, tweet_info, sub_config, translated_text, translate_model,
+            video_max_size_mb=video_max_size_mb,
+        )
+        if isinstance(chain, TweetMessageChain) and not chain.media_source:
+            author = str(tweet_info.get("username") or username)
+            name = " ".join(str(tweet_info.get("screen_name") or author).split())
+            chain.link_source = (name, author)
+        return chain
+
+    async def _build_message_chain(
         self,
         username: str,
         tweet_info: dict,
@@ -701,6 +730,40 @@ class TweetMessageService:
         video_max_size_mb: int | None = None,
     ) -> list:
         """按当前文本渲染模式构建推文消息链。"""
+        if sub_config and sub_config.get("media"):
+            if not self.has_separately_sendable_media(tweet_info, sub_config):
+                return TweetMessageChain()
+            chain = []
+            await self.append_tweet_media(chain, tweet_info, sub_config=sub_config, video_max_size_mb=video_max_size_mb)
+            if not chain:
+                raise RuntimeError("推文媒体构建失败")
+            author = str(tweet_info.get("username") or username)
+            display_name = " ".join(str(tweet_info.get("screen_name") or author).split())
+            caption = Comp.Plain(f"来自 {display_name} @{author}")
+            chain.append(caption)
+            link = self.tweet_link_component(tweet_info, username)
+            if link is not None:
+                chain.append(link)
+            return TweetMessageChain(
+                chain, required_images=[part for part in chain if isinstance(part, Comp.Image)],
+                media_source=(caption, display_name, author),
+            )
+        if sub_config and not sub_config.get("send_original", True):
+            quote = tweet_info.get("quote") or {}
+            has_translation = bool(translated_text or quote.get("translated_text")
+                                   or tweet_info.get("translated_article") or quote.get("translated_article"))
+            if has_translation:
+                # 每个会话使用独立副本，翻译失败的部分保留原文。
+                tweet_info = copy.deepcopy(tweet_info)
+                quote = tweet_info.get("quote") or {}
+                for part, translation in ((tweet_info, translated_text), (quote, quote.get("translated_text"))):
+                    if translation or part.get("translated_article"):
+                        part["text"] = str(translation or "")
+                        part["article"] = part.get("translated_article")
+                        part["article_lead"] = part.get("translated_article_lead") or ""
+                    part.pop("translated_text", None)
+                translated_text = None
+            # 全部翻译失败时沿用原有正文生成流程。
         if self.settings.text_render_mode != "screenshot":
             return await self.build_tweet_chain(
                 username,
@@ -814,7 +877,7 @@ class TweetMessageService:
             # TG 逐组件发送，独立的换行会成为空消息并触发截图降级重发。
             chain.append(link_comp)
 
-        await self.append_tweet_media(chain, tweet_info, video_max_size_mb=video_max_size_mb)
+        await self.append_tweet_media(chain, tweet_info, sub_config=sub_config, video_max_size_mb=video_max_size_mb)
 
         return TweetMessageChain(
             [component for component in chain if component is not None],
@@ -822,10 +885,11 @@ class TweetMessageService:
         )
 
     async def append_tweet_media(
-        self, chain: list, tweet_info: dict, *, video_max_size_mb: int | None = None,
+        self, chain: list, tweet_info: dict, *, sub_config: dict | None = None,
+        video_max_size_mb: int | None = None,
     ) -> None:
         """仅追加主帖作者自己的媒体，转帖和引用原帖的媒体保留在截图中。"""
-        if tweet_info.get("retweet"):
+        if tweet_info.get("retweet") or not self.separate_media_enabled(sub_config):
             return
         await self.append_media_components(
             chain, tweet_info.get("images") or [], tweet_info.get("videos") or [],

@@ -702,6 +702,7 @@ class TwitterPlugin(Star):
     @filter.command("推特列表", alias={"twitter_list"})
     async def list_follows(self, event: AstrMessageEvent):
         """以分段合并转发查看当前会话的完整订阅列表。"""
+        event.stop_event()
         umo = SubscriptionService.session_target(event)
         subs = await self.subscription_service.get_all()
         lines = []
@@ -726,7 +727,7 @@ class TwitterPlugin(Star):
             return
 
         chunks = self._subscription_list_chunks(lines)
-        if is_telegram_event(event):
+        if is_telegram_event(event) or is_qq_official_event(event):
             for text in chunks:
                 yield event.plain_result(text)
             return

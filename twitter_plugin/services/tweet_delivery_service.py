@@ -9,6 +9,7 @@ from enum import Enum
 from itertools import count
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 from typing import Any
 
 from astrbot.api import logger
@@ -30,6 +31,9 @@ from .tweet_message_service import TranslationCycleState, TweetMessageChain, Twe
 
 
 TWEET_STATUS_URL_RE = re.compile(r"https://x\.com/i/status/\d+")
+TWEET_STATUS_LINE_RE = re.compile(
+    r"https?://(?:www\.)?(?:x\.com|twitter\.com)/(?:i|[a-z0-9_]+)/status/(\d+)/?(?:[?#]\S*)?", re.I,
+)
 QQ_OFFICIAL_MSG_SEQ = count(1)
 
 
@@ -189,7 +193,11 @@ class TweetDeliveryService:
         chain: list,
     ) -> tuple[list, list[Comp.Video]]:
         """构建普通消息链，并分离需要独立发送的视频组件。"""
-        plain_chain = TweetMessageChain(required_images=getattr(chain, "required_images", ()))
+        plain_chain = TweetMessageChain(
+            required_images=getattr(chain, "required_images", ()),
+            media_source=getattr(chain, "media_source", None),
+            link_source=getattr(chain, "link_source", None),
+        )
         video_parts: list[Comp.Video] = []
         for component in chain:
             if isinstance(component, Comp.Video):
@@ -239,7 +247,7 @@ class TweetDeliveryService:
         return linkless, list(dict.fromkeys(links))
 
     async def send_qq_official_markdown_links(
-        self, umo: str, links: list[str],
+        self, umo: str, links: list[str], *, source: tuple[str, str] | None = None,
     ) -> bool | None:
         """通过 QQ 官方 API 发送可点击的 Markdown 查看原帖链接。"""
         parts = umo.split(":", 2)
@@ -287,6 +295,11 @@ class TweetDeliveryService:
             return None
 
         markdown = "\n".join(f"[查看原帖]({url})" for url in links)
+        if source is not None:
+            name, author = source
+            safe_name = re.sub(r"([\\`*_{}\[\]()#+.!|>~-])", r"\\\1", name)
+            caption = f"来自 **{safe_name}** @{author}"
+            markdown = f"{caption}\n{markdown}" if markdown else caption
 
         async def send_markdown():
             return await method(
@@ -300,6 +313,64 @@ class TweetDeliveryService:
         if result is False or result is None:
             raise RuntimeError("QQ 官方 API 未确认查看原帖链接发送成功")
         return True
+
+    def _qq_official_client(self, umo: str):
+        """取得与查看原帖链接相同的 QQ 官方机器人客户端。"""
+        parts = umo.split(":", 2)
+        if len(parts) != 3 or parts[1].lower() not in {"groupmessage", "friendmessage"}:
+            return None
+        for platform in platform_instances(self.context):
+            meta = platform.meta()
+            if meta_value(meta, "id") != parts[0] or meta_value(meta, "name") not in {
+                "qq_official", "qq_official_webhook",
+            }:
+                continue
+            for candidate in (platform, getattr(platform, "adapter", None),
+                              getattr(platform, "platform", None)):
+                client = getattr(candidate, "client", None) or getattr(candidate, "bot", None)
+                if client is not None and getattr(client, "api", None) is not None:
+                    return client
+        return None
+
+    async def _send_qq_official_image(self, umo: str, image: Comp.Image) -> None:
+        """通过 QQ 官方富媒体接口上传并发送截图，检查发送结果。"""
+        from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+            QQOfficialMessageEvent,
+        )
+
+        client = self._qq_official_client(umo)
+        if client is None:
+            raise RuntimeError("无法取得 QQ 官方机器人客户端")
+        _, message_type, session_id = umo.split(":", 2)
+        if message_type.lower() == "groupmessage":
+            target = {"group_openid": session_id}
+            send = getattr(client.api, "post_group_message", None)
+        elif message_type.lower() == "friendmessage":
+            target = {"openid": session_id}
+            send = getattr(client.api, "post_c2c_message", None)
+        else:
+            raise RuntimeError("不支持的 QQ 官方会话类型")
+        if not callable(send):
+            raise RuntimeError("QQ 官方客户端缺少图片发送接口")
+        image_data = await image.convert_to_base64()
+        if not image_data:
+            raise RuntimeError("截图内容为空")
+
+        async def upload_and_send():
+            media = await QQOfficialMessageEvent.upload_group_and_c2c_image(
+                SimpleNamespace(bot=client), image_data,
+                QQOfficialMessageEvent.IMAGE_FILE_TYPE, **target,
+            )
+            if media is None:
+                raise RuntimeError("QQ 官方截图上传未返回结果")
+            result = await send(
+                **target, msg_type=7, media=media,
+                msg_seq=next(QQ_OFFICIAL_MSG_SEQ), content=None,
+            )
+            if result is None or result is False:
+                raise RuntimeError("QQ 官方 API 未确认截图发送成功")
+
+        await self.send_backoff.run(umo, upload_and_send)
 
     async def _send_message_checked(
         self,
@@ -367,6 +438,35 @@ class TweetDeliveryService:
         if not chain:
             return True
         if is_qq_official_target(self.context, umo):
+            source = getattr(chain, "media_source", None)
+            if source is not None:
+                caption, name, author = source
+                without_caption = TweetMessageChain(
+                    (part for part in chain if part is not caption),
+                    required_images=getattr(chain, "required_images", ()),
+                )
+                content, links = self.split_qq_official_links(without_caption)
+                if content and not await self.send_plain_chain_resilient(
+                    umo, content, on_primary_sent=on_primary_sent,
+                ):
+                    return False
+                try:
+                    sent = await self.send_qq_official_markdown_links(umo, links, source=(name, author))
+                except Exception as exc:
+                    logger.warning(f"QQ 来源信息 Markdown 发送失败，尝试文字: {exc}")
+                    sent = None
+                if sent is None:
+                    text = f"来自 {name} @{author}"
+                    if links:
+                        text += "\n" + "\n".join(links)
+                    try:
+                        await self._send_message_checked(umo, MessageChain(chain=[Comp.Plain(text)]))
+                    except Exception as exc:
+                        logger.warning(f"QQ 来源信息发送失败: {exc}")
+                        return bool(content)
+                if not content and on_primary_sent is not None:
+                    on_primary_sent()
+                return True
             content_chain, post_links = self.split_qq_official_links(chain)
             if post_links:
                 content_sent = (
@@ -377,13 +477,17 @@ class TweetDeliveryService:
                 )
                 if not content_sent:
                     return False
+                source = getattr(chain, "link_source", None)
+                fallback_links = "\n".join(post_links)
+                if source:
+                    fallback_links = f"来自 {source[0]} @{source[1]}\n{fallback_links}"
                 try:
                     link_sent = await self.send_qq_official_markdown_links(
-                        umo, post_links,
+                        umo, post_links, **({"source": source} if source else {}),
                     )
                     if link_sent is None:
                         await self._send_message_checked(
-                            umo, MessageChain(chain=[Comp.Plain("\n".join(post_links))]),
+                            umo, MessageChain(chain=[Comp.Plain(fallback_links)]),
                         )
                     if not content_chain and on_primary_sent is not None:
                         on_primary_sent()
@@ -392,7 +496,7 @@ class TweetDeliveryService:
                         try:
                             await self._send_message_checked(
                                 umo,
-                                MessageChain(chain=[Comp.Plain("\n".join(post_links))]),
+                                MessageChain(chain=[Comp.Plain(fallback_links)]),
                             )
                             if not content_chain and on_primary_sent is not None:
                                 on_primary_sent()
@@ -403,6 +507,20 @@ class TweetDeliveryService:
                     return content_sent
                 return True
         required_images = getattr(chain, "required_images", ())
+        if required_images and is_qq_official_target(self.context, umo):
+            try:
+                for image in required_images:
+                    await self._send_qq_official_image(umo, image)
+            except Exception as exc:
+                logger.error(f"QQ 官方截图发送失败，保留推文重试: {exc}")
+                return False
+            if on_primary_sent is not None:
+                on_primary_sent()
+            required_ids = {id(image) for image in required_images}
+            extras = [part for part in chain if id(part) not in required_ids]
+            if extras:
+                await self.send_plain_chain_resilient(umo, extras)
+            return True
         # TG 已按组件发送。先确认必需截图，再发送链接和附加媒体，避免后者
         # 中断时丢失已经完整送达的正文回执，也避免失败后重发成功的截图。
         if not (required_images and is_telegram_target(self.context, umo)):
@@ -500,8 +618,14 @@ class TweetDeliveryService:
 
         link_component = self.messages.tweet_link_component(tweet_info, username)
         link = link_component.text if link_component is not None else ""
+        tweet_id = str(tweet_info.get("tweet_id") or "")
+
+        def is_current_link(line: str) -> bool:
+            match = TWEET_STATUS_LINE_RE.fullmatch(line.strip())
+            return bool(link and match and match.group(1) == tweet_id)
+
         texts = [
-            "\n".join(line for line in part.text.splitlines() if not link or line.strip() != link).strip()
+            "\n".join(line for line in part.text.splitlines() if not is_current_link(line)).strip()
             for part in chain if isinstance(part, Comp.Plain)
         ]
         body = "\n\n".join(text for text in texts if text)
@@ -709,6 +833,7 @@ class TweetDeliveryService:
 
         latest_user_info = latest_subs[username]
         subscribers = latest_user_info.get("subscribers") or {}
+        session_settings = await self.subscriptions.get_session_settings()
         screen_name = str(
             latest_user_info.get("screen_name")
             or tweet_info.get("screen_name")
@@ -737,7 +862,10 @@ class TweetDeliveryService:
         first_umo = next(iter(subscribers), "")
         details_available = bool(tweet_info.get("status", True))
         translated_text, translate_model = None, None
-        if details_available:
+        if details_available and any(
+            config.get("status", True) and not config.get("media", False)
+            for config in subscribers.values()
+        ):
             translated_text, translate_model = await self.messages.maybe_translate(
                 tweet_info,
                 first_umo,
@@ -791,7 +919,7 @@ class TweetDeliveryService:
 
             if (
                 sub_config.get("media", False)
-                and not self.messages.tweet_has_media(tweet_info)
+                and not self.messages.has_separately_sendable_media(tweet_info, sub_config)
             ):
                 record_skip(umo)
                 continue
@@ -816,6 +944,10 @@ class TweetDeliveryService:
                     delivery_failed = True
                     continue
 
+            sub_config = {
+                **sub_config,
+                "send_original": bool((session_settings.get(umo) or {}).get("send_original", True)),
+            }
             had_target = True
             if self.collective_enabled:
                 self._collected_tweets.setdefault(umo, []).append(

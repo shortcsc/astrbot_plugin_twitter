@@ -405,7 +405,7 @@ async def test_screenshot_link_does_not_send_empty_text_or_repeat_screenshot(plu
     assert await plugin.delivery_service.send_plain_chain_resilient(TG_GROUP, chain)
     assert len([part for part in delivered if isinstance(part, Image)]) == 1
     assert rejected == []
-    assert [part.text for part in delivered if isinstance(part, Plain)] == ["https://x.com/tester/status/101"]
+    assert [part.text for part in delivered if isinstance(part, Plain)] == ["https://x.com/i/status/101"]
 
 
 @pytest.mark.asyncio

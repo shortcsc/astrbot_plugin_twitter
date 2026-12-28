@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-Plugin-2865db?style=flat-square" alt="AstrBot Plugin"></a>
-  <a href="./metadata.yaml"><img src="https://img.shields.io/badge/Version-v1.17.0-1b50b9?style=flat-square" alt="Version v1.17.0"></a>
+  <a href="./metadata.yaml"><img src="https://img.shields.io/badge/Version-v1.18.0-1b50b9?style=flat-square" alt="Version v1.18.0"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+"></a>
   <a href="#平台差异"><img src="https://img.shields.io/badge/Platforms-QQ%20%7C%20Telegram-16815c?style=flat-square" alt="Platforms QQ and Telegram"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-238636?style=flat-square" alt="MIT License"></a>
@@ -133,7 +133,9 @@ QQ 支持普通消息与合并转发，Telegram 按帖子发送文字、照片�
 
 - **会话与全局控制**：支持搜索群聊与其他会话、调整全局轮询间隔、切换群级总推送开关、清空指定群订阅，或一键复制当前会话的完整推主名单。
 - **单条与大批量导入**：选中会话后可单个或批量添加推主；批量输入支持换行、空格、逗号与分号分隔，单批最多 **100 个**不重复有效账号。执行途中可随时停止后续请求，已成功添加的订阅不会回滚。
-- **每位推主独立筛选与推送记录**：支持随时切换单推主的 `推送`、`R18`、`仅媒体` 开关；点击推主可查看该会话最近 **5 条成功推送**的文字摘要、时间与原帖链接（持久化保存在订阅数据中，重载不丢失，不存储媒体文件；功能上线前的历史记录不补录）。
+- **每位推主独立筛选与推送记录**：支持随时切换单推主的 `推送`、`R18`、`仅媒体`、`不单独发媒体` 开关；点击推主可查看该会话最近 **5 条成功推送**的文字摘要、时间与原帖链接（持久化保存在订阅数据中，重载不丢失，不存储媒体文件；功能上线前的历史记录不补录）。
+- `不单独发媒体` 默认关闭。全局允许单独发送媒体时，可按订阅关闭原图、视频和媒体降级链接的单独发送，截图预览仍保留。全局关闭时所有订阅均不单独发送媒体。开启 `仅媒体` 的订阅在单独发送被关闭时会跳过推文。
+- 自用版的 `仅媒体` 会直接发送推主自己发布的图片和视频，并按链接设置附上原帖链接，跳过正文、翻译和截图。需开启 `单独发送推文媒体资源`。转帖及仅引用原帖媒体的推文会跳过，避免独立发送原帖媒体。
 - **向后兼容**：旧版 AstrBot 若缺少 Plugin Pages API，插件主体仍可正常加载运行，所有订阅均可通过聊天指令完成管理。
 
 ## 平台差异

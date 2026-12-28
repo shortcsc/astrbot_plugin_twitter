@@ -109,7 +109,7 @@ def albums(plugin_env, monkeypatch, tmp_path):
     client.send_photo = send_photo
     message_module = sys.modules[f"{module.__package__}.twitter_plugin.services.tweet_message_service"]
 
-    def chain(images, *, body="", required=True, link="https://x.com/tester/status/101"):
+    def chain(images, *, body="", required=True, link="https://x.com/i/status/101"):
         return message_module.TweetMessageChain(
             [*([Plain(body)] if body else []), *images, *([Plain(link)] if link else [])],
             required_images=images if required else (),

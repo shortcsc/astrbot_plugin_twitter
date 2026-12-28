@@ -31,11 +31,11 @@ async def test_album_preserves_images_order_caption_and_target(albums, umo, chat
         assert payload.get("message_thread_id") == topic
         if kind == "album":
             assert 2 <= len(payload["media"]) <= 10
-            assert payload["media"][0].caption == "https://x.com/tester/status/101"
+            assert payload["media"][0].caption == "https://x.com/i/status/101"
             assert all(item.caption is None for item in payload["media"][1:])
         else:
-            assert payload["caption"] == "https://x.com/tester/status/101"
-    assert original[-1].text == "https://x.com/tester/status/101"
+            assert payload["caption"] == "https://x.com/i/status/101"
+    assert original[-1].text == "https://x.com/i/status/101"
 
 
 @pytest.mark.asyncio
@@ -53,7 +53,7 @@ async def test_posts_and_authors_never_share_an_album(albums, collective):
     async def build(username, tweet_info, *_args, **_kwargs):
         return chain(
             [Image(file=f"{username}-{tweet_info['tweet_id']}-{index}.png") for index in range(2)],
-            link=f"https://x.com/{username}/status/{tweet_info['tweet_id']}",
+            link=f"https://x.com/i/status/{tweet_info['tweet_id']}",
         )
 
     plugin.message_service.build_message_chain = build
@@ -71,7 +71,7 @@ async def test_posts_and_authors_never_share_an_album(albums, collective):
     assert not ordinary
     assert len(sent) == 3
     assert [payload["media"][0].caption for _kind, payload in sent] == [
-        f"https://x.com/{username}/status/{tweet_id}" for username, tweet_id in posts
+        f"https://x.com/i/status/{tweet_id}" for username, tweet_id in posts
     ]
 
 
@@ -85,7 +85,7 @@ async def test_text_is_preserved_in_caption_or_separate_message(albums, body):
     assert len(caption.encode("utf-16-le")) // 2 <= 1024
     if ordinary:
         assert ordinary[0][1][0].text == body
-        assert caption == "https://x.com/tester/status/101"
+        assert caption == "https://x.com/i/status/101"
     else:
         assert body in caption
     assert original[0].text == body
@@ -98,7 +98,16 @@ async def test_link_switch_controls_album_caption(albums, enabled):
     plugin.message_service.settings = replace(plugin.message_service.settings, include_tweet_link=enabled)
     original = chain([Image(file="a.png"), Image(file="b.png")], link="" if not enabled else "https://x.com/tester/status/101")
     assert await plugin.delivery_service.send_telegram_tweet(TG_GROUP, original, "tester", {"tweet_id": "101"})
-    assert sent[0][1]["media"][0].caption == ("https://x.com/tester/status/101" if enabled else None)
+    assert sent[0][1]["media"][0].caption == ("https://x.com/i/status/101" if enabled else None)
+    assert not ordinary
+
+
+@pytest.mark.asyncio
+async def test_legacy_status_link_is_not_duplicated_in_album(albums):
+    plugin, _data, ordinary, sent, _converted, _client, chain = albums
+    original = chain([Image(file="a.png")], body="正文", link="https://x.com/tester/status/101")
+    assert await plugin.delivery_service.send_telegram_tweet(TG_GROUP, original, "tester", {"tweet_id": "101"})
+    assert sent[0][1]["caption"] == "正文\n\nhttps://x.com/i/status/101"
     assert not ordinary
 
 
@@ -333,7 +342,7 @@ async def test_direct_commands_send_one_album_with_link(albums, command):
     assert not ordinary
     assert len(sent) == 1
     assert sent[0][1]["message_thread_id"] == 42
-    assert sent[0][1]["media"][0].caption == "https://x.com/tester/status/101"
+    assert sent[0][1]["media"][0].caption == "https://x.com/i/status/101"
 
 
 @pytest.mark.asyncio

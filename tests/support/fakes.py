@@ -206,6 +206,14 @@ class FakePlugin:
     async def get_snapshot(self):
         return self.subs
 
+    async def get_session_settings(self):
+        return getattr(self, "session_settings", {})
+
+    async def set_session_original(self, umo, enabled):
+        if not hasattr(self, "session_settings"):
+            self.session_settings = {}
+        self.session_settings[umo] = {"send_original": enabled}
+
     async def get_telegram_groups(self):
         return self.telegram_groups
 
@@ -275,6 +283,7 @@ def telegram_platform(**options):
 def make_event(umo, message):
     return types.SimpleNamespace(
         unified_msg_origin=umo, message_str=message,
+        stop_event=lambda: None,
         get_platform_name=lambda: "telegram",
         plain_result=lambda text: text, chain_result=lambda chain: chain,
     )
