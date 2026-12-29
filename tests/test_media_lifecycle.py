@@ -117,12 +117,12 @@ async def test_screenshot_pre_download_handles_both_parts_without_mutating_sourc
     result = await service.prepare_screenshot_media(source)
     assert source == original
     for prepared in (result, result["quote"]):
-        prefix = "data:" if pre_download and proxy else ""
+        prefix = "data:" if pre_download else ""
         assert prepared["images"] == [prefix + "https://example.com/image", "https://example.com/failed"]
         assert prepared["video_previews"][0]["poster"] == prefix + "https://example.com/poster"
         assert prepared["video_previews"][1]["poster"] == "https://example.com/failed"
         assert prepared["article"]["cover"] == prefix + "https://example.com/cover"
-    assert bool(calls) == bool(pre_download and proxy)
+    assert bool(calls) == bool(pre_download)
 
 
 @pytest.mark.asyncio

@@ -301,6 +301,7 @@
       background: var(--bg);
     }
     .link-card-media {
+      position: relative;
       height: 288px;
       background: var(--media-bg);
       overflow: hidden;
@@ -431,7 +432,7 @@
     <section class="link-card">
       {% if card.image %}
         <div class="link-card-media">
-          <img src="{{ card.image|e }}" alt="" onerror="this.parentElement.hidden=true">
+          <img src="{{ card.image|e }}" alt="" onerror="this.parentElement.hidden=true">{% if card.is_video %}<div class="video-overlay"><div class="play">&#x25b6;</div></div>{% endif %}
         </div>
       {% endif %}
       {% if card.domain or card.title or card.description or card.url %}

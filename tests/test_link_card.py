@@ -340,6 +340,7 @@ async def test_nitter_extracts_link_card_and_ignores_article_and_nested_quote(
         "description": "主帖卡片摘要",
         "domain": "example.com",
         "image": "https://nitter.test/pic/card_img%2Fmain.jpg",
+        "is_video": False,
     }
     assert tweet["quote"]["card"] == {
         "url": "https://quote.example.org/p",
@@ -347,6 +348,7 @@ async def test_nitter_extracts_link_card_and_ignores_article_and_nested_quote(
         "description": "",
         "domain": "quote.example.org",
         "image": "",
+        "is_video": False,
     }
 
     assert article_tweet["status"] is True

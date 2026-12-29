@@ -895,18 +895,19 @@ class TwitterPlugin(Star):
                 ):
                     yield event.plain_result("推文主要内容发送失败，请稍后重试")
             elif is_qq_official_event(event):
-                if not await self.delivery_service.send_plain_chain_resilient(
-                    umo, prepared.primary_chain,
+                if not await self.delivery_service.send_qq_official_with_videos(
+                    umo, prepared.primary_chain, prepared.videos,
                 ):
                     yield event.plain_result("推文主要内容发送失败，请稍后重试")
             else:
                 yield event.chain_result(prepared.primary_chain)
         else:
             yield event.plain_result(f"未找到 @{username} 的推文内容")
-        await self.delivery_service.send_prepared_videos(
-            umo,
-            prepared.videos,
-        )
+        if not is_qq_official_event(event) or not prepared.primary_chain:
+            await self.delivery_service.send_prepared_videos(
+                umo,
+                prepared.videos,
+            )
 
     async def _handle_tweet_link(
         self,
@@ -980,18 +981,19 @@ class TwitterPlugin(Star):
                     ) and report_errors:
                         yield event.plain_result("推文主要内容发送失败，请稍后重试")
                 elif is_qq_official_event(event):
-                    if not await self.delivery_service.send_plain_chain_resilient(
-                        umo, prepared.primary_chain,
+                    if not await self.delivery_service.send_qq_official_with_videos(
+                        umo, prepared.primary_chain, prepared.videos,
                     ) and report_errors:
                         yield event.plain_result("推文主要内容发送失败，请稍后重试")
                 else:
                     yield event.chain_result(prepared.primary_chain)
             elif report_errors and not prepared.videos:
                 yield event.plain_result("未找到可发送的推文内容")
-            await self.delivery_service.send_prepared_videos(
-                umo,
-                prepared.videos,
-            )
+            if not is_qq_official_event(event) or not prepared.primary_chain:
+                await self.delivery_service.send_prepared_videos(
+                    umo,
+                    prepared.videos,
+                )
             if separate_media:
                 await self.delivery_service.send_standalone_link_media(umo, separate_media)
             if footer is not None:

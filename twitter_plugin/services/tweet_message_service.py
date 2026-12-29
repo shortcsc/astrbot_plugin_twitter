@@ -927,7 +927,7 @@ class TweetMessageService:
                 if self.avatar_cache is not None
                 else None
             )
-        if not (self.settings.pre_download_media and self.settings.proxy):
+        if not self.settings.pre_download_media:
             return result
 
         for part in (result, result.get("quote") or {}):

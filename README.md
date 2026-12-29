@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/AstrBotDevs/AstrBot"><img src="https://img.shields.io/badge/AstrBot-Plugin-2865db?style=flat-square" alt="AstrBot Plugin"></a>
-  <a href="./metadata.yaml"><img src="https://img.shields.io/badge/Version-v1.18.0-1b50b9?style=flat-square" alt="Version v1.18.0"></a>
+  <a href="./metadata.yaml"><img src="https://img.shields.io/badge/Version-v1.18.1-1b50b9?style=flat-square" alt="Version v1.18.1"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+"></a>
   <a href="#平台差异"><img src="https://img.shields.io/badge/Platforms-QQ%20%7C%20Telegram-16815c?style=flat-square" alt="Platforms QQ and Telegram"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-238636?style=flat-square" alt="MIT License"></a>

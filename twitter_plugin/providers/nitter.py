@@ -5,7 +5,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from astrbot.api import logger
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ..twitter_article import attach_article, parse_nitter_article
 from . import DATA_PROVIDER_NITTER, TwitterTimelineError
@@ -149,6 +149,27 @@ class NitterProviderMixin:
             if "quote" in classes:
                 return True
         return False
+
+    @staticmethod
+    def _extract_tweet_text(container: Tag) -> str:
+        """Preserve text-node whitespace and hide links represented by a broadcast card."""
+        card = container.find_parent(class_=["main-tweet", "quote"])
+        broadcast_card = bool(card and card.select_one(
+            ".card a[href*='/i/broadcasts/']"
+        ))
+        parts = []
+        for node in container.descendants:
+            if isinstance(node, NavigableString):
+                if broadcast_card and any(
+                    isinstance(parent, Tag) and parent.name == "a"
+                    and BROADCAST_LINK_PATTERN.search(str(parent.get("href") or ""))
+                    for parent in node.parents if parent is not container
+                ):
+                    continue
+                parts.append(str(node))
+            elif isinstance(node, Tag) and node.name == "br":
+                parts.append("\n")
+        return "".join(parts).strip()
 
     def _extract_images(
         self, container: Tag, include_nested_quotes: bool = False
@@ -385,7 +406,11 @@ class NitterProviderMixin:
         title = title_elem.get_text(" ", strip=True) if title_elem else ""
         description = desc_elem.get_text(" ", strip=True) if desc_elem else ""
         domain = dest_elem.get_text(" ", strip=True) if dest_elem else ""
-        if not domain and url:
+        is_broadcast = bool(BROADCAST_LINK_PATTERN.search(raw_href))
+        if is_broadcast:
+            url = "https://x.com" + re.search(r"/i/broadcasts/[^/?#]+", raw_href, re.I).group()
+            domain = ""
+        elif not domain and url:
             domain = urlsplit(url).netloc
 
         image_url = ""
@@ -394,6 +419,11 @@ class NitterProviderMixin:
             candidate = self._resolve_card_image(img)
             if candidate.startswith(("http://", "https://")):
                 image_url = candidate
+
+        if is_broadcast:
+            video = card_elem.select_one("video[poster]")
+            if video:
+                image_url = self._absolute_url(str(video.get("poster") or ""))
 
         if not (url or title or description or image_url):
             return None
@@ -404,6 +434,7 @@ class NitterProviderMixin:
             "description": description,
             "domain": domain,
             "image": image_url,
+            "is_video": is_broadcast,
         }
 
     async def _get_nitter_user_info(self, username: str) -> dict:
@@ -508,7 +539,7 @@ class NitterProviderMixin:
             # 获取推文正文
             content_elem = main_tweet.select_one("div.tweet-content.media-body")
             if content_elem:
-                result["text"] = content_elem.get_text(strip=True)
+                result["text"] = self._extract_tweet_text(content_elem)
 
             # 获取主贴附加媒体，排除嵌套引用帖；各类媒体独立降级。
             result.update(self._extract_nitter_media(main_tweet))
@@ -564,7 +595,7 @@ class NitterProviderMixin:
                     ),
                     "date": self._extract_date(quote_elem),
                     "tweet_id": quote_id_match.group(1) if quote_id_match else "",
-                    "text": quote_text_elem.get_text(strip=True) if quote_text_elem else "",
+                    "text": self._extract_tweet_text(quote_text_elem) if quote_text_elem else "",
                     "card": None,
                     **({"images": [], "videos": [], "video_previews": []}
                        if quote_live_stream else self._extract_nitter_media(

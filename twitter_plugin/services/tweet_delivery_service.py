@@ -431,6 +431,41 @@ class TweetDeliveryService:
             # History is observational; its failure must not trigger a resend.
             logger.warning(f"保存最近推送记录失败 {umo} -> @{username}: {exc}")
 
+    async def send_qq_official_with_videos(
+        self, umo: str, chain: list, videos: list[Comp.Video],
+        *, on_primary_sent: Callable[[], None] | None = None,
+    ) -> bool:
+        """Send QQ screenshots and media before the separate original-post link."""
+        if not videos or getattr(chain, "media_source", None):
+            sent = await self.send_plain_chain_resilient(
+                umo, chain, on_primary_sent=on_primary_sent,
+            )
+            if sent:
+                await self.send_prepared_videos(umo, videos)
+            return sent
+        content, links = self.split_qq_official_links(chain)
+        if not links:
+            sent = await self.send_plain_chain_resilient(
+                umo, chain, on_primary_sent=on_primary_sent,
+            )
+            if sent:
+                await self.send_prepared_videos(umo, videos)
+            return sent
+        sent = not content or await self.send_plain_chain_resilient(
+            umo, content, on_primary_sent=on_primary_sent,
+        )
+        if not sent:
+            return False
+        await self.send_prepared_videos(umo, videos)
+        link_chain = TweetMessageChain(
+            [Comp.Plain(link) for link in links],
+            link_source=getattr(chain, "link_source", None),
+        )
+        await self.send_plain_chain_resilient(
+            umo, link_chain, on_primary_sent=on_primary_sent if not content else None,
+        )
+        return True
+
     async def send_plain_chain_resilient(
         self, umo: str, chain: list, *, on_primary_sent: Callable[[], None] | None = None
     ) -> bool:
@@ -1124,6 +1159,11 @@ class TweetDeliveryService:
                         primary_sent = await self.send_telegram_tweet(
                             umo, plain_chain, username, tweet_info, on_primary_sent=record_sent,
                         )
+                    elif is_qq_official_target(self.context, umo) and video_parts:
+                        primary_sent = await self.send_qq_official_with_videos(
+                            umo, plain_chain, video_parts, on_primary_sent=record_sent,
+                        )
+                        video_parts = []
                     else:
                         primary_sent = await self.send_plain_chain_resilient(
                             umo, plain_chain, on_primary_sent=record_sent,
