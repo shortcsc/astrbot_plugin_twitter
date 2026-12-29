@@ -154,6 +154,12 @@
         "type": "bool",
         "default": false,
         "hint": "开启后 Agent 可按需读取本会话最近成功推送的文字摘要"
+      },
+      "twitter_ignore_group_mentions": {
+        "description": "忽略群内直接 @ 机器人的消息",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后停止传播群内直接 @ 机器人的消息，其他插件和 AI 也不会继续处理该消息。未 @ 的推文链接和后台订阅推送照常处理。"
       }
     }
   },

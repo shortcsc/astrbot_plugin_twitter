@@ -1026,6 +1026,9 @@ async def test_test_command_and_link_recognition_share_prepared_delivery(
         async def build_message_chain(self, *_args, **_kwargs):
             return [Plain("tweet")]
 
+        async def build_standalone_link_preview(self, *_args, **_kwargs):
+            return [Plain("tweet")], [], None
+
         @staticmethod
         def build_author_display(_username, _screen_name):
             return "@tester (Tester)"
@@ -1099,6 +1102,69 @@ async def test_test_command_and_link_recognition_share_prepared_delivery(
     assert command_event.stopped is True
     assert duplicate_results == []
     assert plugin.delivery_service.prepare_calls == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message,standalone", [
+    ("  https://x.com/tester/status/123?s=20  ", True),
+    ("看看 https://x.com/tester/status/123", False),
+    ("https://x.com/tester/status/123 这条", False),
+])
+async def test_automatic_link_preview_only_changes_standalone_messages(provider_plugin_module, message, standalone):
+    plugin = provider_plugin_module.TwitterPlugin.__new__(provider_plugin_module.TwitterPlugin)
+    plugin._provider_ready = True
+    plugin.link_recognition_mode = provider_plugin_module.LINK_RECOGNITION_MODE_AUTO
+    calls = []
+
+    class API:
+        async def get_tweet(self, *_args):
+            return {"status": True, "tweet_id": "123", "username": "tester"}
+
+    class Messages:
+        async def maybe_translate(self, *_args):
+            return "译文", "model"
+
+        async def build_standalone_link_preview(self, *_args, **kwargs):
+            calls.append(("standalone", kwargs["translated_text"]))
+            return [Plain("body")], ["media"], Plain("link")
+
+        async def build_message_chain(self, *_args, **_kwargs):
+            calls.append(("ordinary", None))
+            return [Plain("body")]
+
+        def build_author_display(self, *_args):
+            return "tester"
+
+    class Delivery:
+        def prepare_event_delivery(self, chain, *_args, **_kwargs):
+            return types.SimpleNamespace(primary_chain=chain, videos=[])
+
+        async def send_prepared_videos(self, *_args):
+            pass
+
+        async def send_standalone_link_media(self, _umo, media):
+            calls.append(("media", media))
+
+        async def send_standalone_link_footer(self, _umo, link, _name, _author):
+            calls.append(("footer", link.text))
+
+    class Event:
+        unified_msg_origin = "session"
+        message_str = message
+
+        def stop_event(self):
+            pass
+
+        def chain_result(self, chain):
+            return chain
+
+    plugin.twitter_api = API()
+    plugin.message_service = Messages()
+    plugin.delivery_service = Delivery()
+    results = [item async for item in plugin.on_message(Event())]
+    assert results[0][0].text == "body"
+    assert calls == ([ ("standalone", "译文"), ("media", ["media"]), ("footer", "link") ]
+                     if standalone else [("ordinary", None)])
 
 
 @pytest.mark.asyncio

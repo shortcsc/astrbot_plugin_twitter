@@ -3,6 +3,46 @@ import copy
 import pytest
 
 from support.fakes import _message_settings
+from support.fakes import MediaImage, Video
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["text", "screenshot"])
+@pytest.mark.parametrize("translated", [True, False])
+async def test_standalone_link_preview_separates_media_and_uses_translation(media_plugin_module, mode, translated):
+    contexts = []
+
+    async def render(_template, context, **_kwargs):
+        contexts.append(context)
+        return "https://example.com/card.png"
+
+    service = media_plugin_module.TweetMessageService(
+        object(), object(), render, _message_settings(
+            media_plugin_module, text_render_mode=mode, send_media_separately=False,
+            no_text=True, pre_download_media=False, include_tweet_link=True,
+        ),
+    )
+    tweet = {"tweet_id": "123", "text": "original main", "images": ["https://example.com/a.jpg"]}
+    original = copy.deepcopy(tweet)
+    chain, media, footer = await service.build_standalone_link_preview(
+        "tester", tweet, translated_text="译文正文" if translated else None,
+        translate_model="model" if translated else None,
+    )
+    assert tweet == original
+    assert footer.text == "https://x.com/i/status/123"
+    assert not any("https://x.com/i/status/123" in getattr(part, "text", "") for part in chain)
+    assert len(media) == 1 and isinstance(media[0], MediaImage)
+    assert not any(isinstance(part, Video) for part in chain)
+    if mode == "screenshot":
+        assert len(contexts) == 1
+        assert contexts[0]["tweet"]["text"] == ("译文正文" if translated else "original main")
+        assert contexts[0]["tweet"]["media"][0]["url"] == "https://example.com/a.jpg"
+    else:
+        text = str([getattr(part, "text", "") for part in chain])
+        assert ("译文正文" if translated else "original main") in text
+        if translated:
+            assert "original main" not in text
+        assert not any(isinstance(part, MediaImage) for part in chain)
 
 
 @pytest.mark.asyncio

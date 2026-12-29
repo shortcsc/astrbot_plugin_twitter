@@ -607,7 +607,7 @@ class TweetDeliveryService:
 
     async def send_telegram_tweet(
         self, umo: str, chain: list, username: str, tweet_info: dict,
-        *, on_primary_sent: Callable[[], None] | None = None,
+        *, on_primary_sent: Callable[[], None] | None = None, include_link: bool = True,
     ) -> bool:
         """按帖子分组图片，链接放入说明；沿用正文回执及逐图降级规则。"""
         images = [part for part in chain if isinstance(part, Comp.Image)]
@@ -616,7 +616,7 @@ class TweetDeliveryService:
                 umo, chain, on_primary_sent=on_primary_sent,
             )
 
-        link_component = self.messages.tweet_link_component(tweet_info, username)
+        link_component = self.messages.tweet_link_component(tweet_info, username) if include_link else None
         link = link_component.text if link_component is not None else ""
         tweet_id = str(tweet_info.get("tweet_id") or "")
 
@@ -774,6 +774,26 @@ class TweetDeliveryService:
                 await self.send_video_or_fallback(umo, video_component)
             )
         return all(results)
+
+    async def send_standalone_link_media(self, umo: str, media: list) -> None:
+        """在链接正文之后逐条发送媒体，附加媒体失败时保留正文。"""
+        for component in media:
+            try:
+                if isinstance(component, Comp.Video):
+                    await self.send_video_or_fallback(umo, component)
+                elif isinstance(component, Comp.Image) and is_qq_official_target(self.context, umo):
+                    await self._send_qq_official_image(umo, component)
+                else:
+                    await self.send_plain_chain_resilient(umo, [component])
+            except Exception as exc:
+                logger.warning(f"独立链接媒体发送失败: {exception_type_chain(exc)}")
+
+    async def send_standalone_link_footer(
+        self, umo: str, link: Comp.Plain, display_name: str, author: str,
+    ) -> None:
+        """媒体发送后再发送来源和原帖链接。"""
+        footer = TweetMessageChain([link], link_source=(display_name, author))
+        await self.send_plain_chain_resilient(umo, footer)
 
     async def push_to_subscribers(
         self,

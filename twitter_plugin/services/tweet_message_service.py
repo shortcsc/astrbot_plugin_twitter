@@ -188,9 +188,10 @@ class TweetMessageService:
         context_label: str = "推文",
         *,
         video_max_size_mb: int | None = None,
+        force: bool = False,
     ) -> None:
         """把图片和视频追加到消息链，供主贴和引用帖复用。"""
-        if not self.settings.send_media_separately:
+        if not force and not self.settings.send_media_separately:
             return
 
         for img_url in images:
@@ -637,7 +638,7 @@ class TweetMessageService:
             append_text_section(nickname)
 
         has_media = self.tweet_has_media(tweet_info)
-        text_emitted = not (self.settings.no_text and has_media) and bool(text)
+        text_emitted = not (self.settings.no_text and has_media and not (sub_config or {}).get("force_text")) and bool(text)
         if text_emitted:
             append_text_section(text)
             if translate_model and translated_text is not None:
@@ -663,7 +664,7 @@ class TweetMessageService:
             chain, tweet_info, rendered_text=text, text_emitted=text_emitted, sub_config=sub_config,
         )
 
-        if tweet_id and self.settings.include_tweet_link:
+        if tweet_id and self.settings.include_tweet_link and not (sub_config or {}).get("defer_tweet_link"):
             append_text_section(
                 f"https://x.com/i/status/{tweet_id}"
             )
@@ -718,6 +719,27 @@ class TweetMessageService:
             name = " ".join(str(tweet_info.get("screen_name") or author).split())
             chain.link_source = (name, author)
         return chain
+
+    async def build_standalone_link_preview(
+        self, username: str, tweet_info: dict, *, translated_text: str | None = None,
+        translate_model: str | None = None, video_max_size_mb: int | None = None,
+    ) -> tuple[list, list, Comp.Plain | None]:
+        """独立聊天链接只显示译文，主帖媒体另外发送。"""
+        media = []
+        if not tweet_info.get("retweet"):
+            await self.append_media_components(
+                media, tweet_info.get("images") or [], tweet_info.get("videos") or [],
+                video_max_size_mb=video_max_size_mb, force=True,
+            )
+        chain = await self.build_message_chain(
+            username, tweet_info, {
+                "send_original": False, "no_separate_media": True,
+                "force_text": True, "defer_tweet_link": True,
+            },
+            translated_text=translated_text, translate_model=translate_model,
+            video_max_size_mb=video_max_size_mb,
+        )
+        return chain, media, self.tweet_link_component(tweet_info, username)
 
     async def _build_message_chain(
         self,
@@ -814,7 +836,7 @@ class TweetMessageService:
         chain: list = []
         required_images: list = []
         has_media = self.tweet_has_media(tweet_info)
-        render_text_card = not (self.settings.no_text and has_media)
+        render_text_card = not (self.settings.no_text and has_media and not sub_config.get("force_text"))
 
         if render_text_card:
             render_tweet_info = await self.prepare_screenshot_media(tweet_info)
@@ -873,7 +895,7 @@ class TweetMessageService:
                     required_images.append(image_comp)
 
         link_comp = self.tweet_link_component(tweet_info, username)
-        if link_comp is not None:
+        if link_comp is not None and not sub_config.get("defer_tweet_link"):
             # TG 逐组件发送，独立的换行会成为空消息并触发截图降级重发。
             chain.append(link_comp)
 

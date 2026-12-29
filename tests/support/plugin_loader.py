@@ -73,7 +73,7 @@ def load_main_module(monkeypatch, *, media=False):
         EventMessageType=types.SimpleNamespace(ALL='all'),
         PermissionType=types.SimpleNamespace(ADMIN='admin'),
     )
-    for name in ('Plain', 'Image', 'Video', 'Node', 'Nodes'):
+    for name in ('At', 'Plain', 'Image', 'Video', 'Node', 'Nodes'):
         setattr(components, name, getattr(fakes, 'Media' + name if media and name in ('Image', 'Node') else name))
 
     class Star:

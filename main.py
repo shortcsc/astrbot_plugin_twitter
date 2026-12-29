@@ -12,11 +12,12 @@ from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import Node, Nodes, Plain
+from astrbot.api.message_components import At, Node, Nodes, Plain
 from astrbot.api.star import Context, Star, StarTools
 
 from .twitter_plugin.services.avatar_cache_service import AvatarCacheService
 from .twitter_plugin.services.link_preview_arbiter import claim_link_preview, is_qq_group_event
+from .twitter_plugin.services.link_preview_limits import GroupLinkPreviewLimits
 from .twitter_plugin.services.platform_support import (
     is_qq_official_event,
     is_telegram_event,
@@ -51,6 +52,11 @@ TWITTER_LINK_PATTERN = re.compile(
 TWITTER_PARSE_COMMAND_PATTERN = re.compile(
     r"^\s*(/)?(?:推特解析|twitter_parse)(?:\s|$)",
     re.IGNORECASE,
+)
+TWITTER_COMMAND_PATTERN = re.compile(
+    r"^\s*/?(?:推特批量关注|推特批量取关|推特清空订阅|推特关注|推特取关|推特列表|"
+    r"推特推送|推特测试|推特解析|twitter_(?:batch_follow|batch_unfollow|clear_all|follow|"
+    r"unfollow|list|push|test|parse))(?:\s|$)", re.IGNORECASE,
 )
 
 LINK_RECOGNITION_MODE_AUTO = "auto"
@@ -121,6 +127,18 @@ class TwitterPlugin(Star):
         ):
             self.twitter_api.provider_ready = ready
 
+    @staticmethod
+    def _group_id(event) -> str:
+        getter = getattr(event, "get_group_id", None)
+        return str(getter() or "") if callable(getter) else ""
+
+    @classmethod
+    def _block_group_command(cls, event) -> bool:
+        if cls._group_id(event):
+            event.stop_event()
+            return True
+        return False
+
     def _cfg(self, block: str, key: str, default, *legacy_keys: str):
         """读取分组配置，并兼容旧版顶层扁平配置。"""
         block_config = self.config.get(block, {}) or {}
@@ -177,6 +195,7 @@ class TwitterPlugin(Star):
         self.include_retweets = bool(self._cfg("content_filter", "twitter_include_retweets", True))
         self.deduplicate_retweets = bool(self._cfg("content_filter", "twitter_deduplicate_retweets", False))
         self.agent_query_enabled = bool(self._cfg("content_filter", "twitter_agent_query_enabled", False))
+        self.ignore_group_mentions = bool(self._cfg("content_filter", "twitter_ignore_group_mentions", True))
 
         self.translate_enabled = bool(self._cfg("translation", "twitter_translate_enabled", False))
         self.translate_method = str(self._cfg("translation", "twitter_translate_method", "llm") or "llm")
@@ -213,6 +232,7 @@ class TwitterPlugin(Star):
         self._running = False
         self._poll_wakeup = asyncio.Event()
         self._config_lock = asyncio.Lock()
+        self._group_link_limits = GroupLinkPreviewLimits()
 
         self.subscription_service = SubscriptionService(
             self._get_kv_data,
@@ -489,6 +509,8 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """订阅推主，格式: /推特关注 <推主id> [r18] [媒体]。"""
+        if self._block_group_command(event):
+            return
         if not self._provider_ready:
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -545,6 +567,8 @@ class TwitterPlugin(Star):
     @filter.command("推特批量关注", alias={"twitter_batch_follow"})
     async def batch_follow_twitter(self, event: AstrMessageEvent):
         """批量订阅推主。"""
+        if self._block_group_command(event):
+            return
         if not self._provider_ready:
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -617,6 +641,8 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """取关推主。"""
+        if self._block_group_command(event):
+            return
         if not username:
             yield event.plain_result("请提供推主ID，用法: /推特取关 <推主ID>")
             return
@@ -634,6 +660,8 @@ class TwitterPlugin(Star):
     @filter.command("推特批量取关", alias={"twitter_batch_unfollow"})
     async def batch_unfollow_twitter(self, event: AstrMessageEvent):
         """批量取关推主。"""
+        if self._block_group_command(event):
+            return
         tokens = event.message_str.strip().split()[1:]
         if not tokens:
             yield event.plain_result(
@@ -663,6 +691,8 @@ class TwitterPlugin(Star):
     @filter.command("推特清空订阅", alias={"twitter_clear_all"})
     async def clear_all_subscriptions(self, event: AstrMessageEvent):
         """清空所有推文订阅。"""
+        if self._block_group_command(event):
+            return
         cleared = await self.subscription_service.clear()
         if not cleared["authors"]:
             yield event.plain_result("当前没有任何订阅")
@@ -702,6 +732,8 @@ class TwitterPlugin(Star):
     @filter.command("推特列表", alias={"twitter_list"})
     async def list_follows(self, event: AstrMessageEvent):
         """以分段合并转发查看当前会话的完整订阅列表。"""
+        if self._block_group_command(event):
+            return
         event.stop_event()
         umo = SubscriptionService.session_target(event)
         subs = await self.subscription_service.get_all()
@@ -745,6 +777,8 @@ class TwitterPlugin(Star):
         action: str = "",
     ):
         """开启或关闭当前会话的全部推文推送。"""
+        if self._block_group_command(event):
+            return
         if action not in ("开启", "关闭"):
             yield event.plain_result("用法: /推特推送 开启 或 /推特推送 关闭")
             return
@@ -769,6 +803,8 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """立即获取并推送指定推主的最新一条推文。"""
+        if self._block_group_command(event):
+            return
         if not self._provider_ready:
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -897,14 +933,25 @@ class TwitterPlugin(Star):
             translated_text, translate_model = (
                 await self.message_service.maybe_translate(tweet_info, umo)
             )
-            chain = await self.message_service.build_message_chain(
-                username,
-                tweet_info,
-                {"r18": True, "media": False, "status": True},
-                translated_text=translated_text,
-                translate_model=translate_model,
-                video_max_size_mb=(self.telegram_video_max_size_mb if is_telegram_event(event) else None),
+            message = event.message_str or ""
+            standalone = (
+                not report_errors and not message[:match.start()].strip()
+                and re.fullmatch(r"/?(?:[?#]\S*)?", message[match.end():].strip()) is not None
             )
+            video_limit = self.telegram_video_max_size_mb if is_telegram_event(event) else None
+            separate_media = []
+            footer = None
+            if standalone:
+                chain, separate_media, footer = await self.message_service.build_standalone_link_preview(
+                    username, tweet_info, translated_text=translated_text,
+                    translate_model=translate_model, video_max_size_mb=video_limit,
+                )
+            else:
+                chain = await self.message_service.build_message_chain(
+                    username, tweet_info, {"r18": True, "media": False, "status": True},
+                    translated_text=translated_text, translate_model=translate_model,
+                    video_max_size_mb=video_limit,
+                )
             if not chain:
                 if report_errors:
                     yield event.plain_result("未找到可发送的推文内容")
@@ -929,6 +976,7 @@ class TwitterPlugin(Star):
                 if is_telegram_event(event):
                     if not await self.delivery_service.send_telegram_tweet(
                         umo, prepared.primary_chain, username, tweet_info,
+                        **({"include_link": False} if standalone else {}),
                     ) and report_errors:
                         yield event.plain_result("推文主要内容发送失败，请稍后重试")
                 elif is_qq_official_event(event):
@@ -944,6 +992,12 @@ class TwitterPlugin(Star):
                 umo,
                 prepared.videos,
             )
+            if separate_media:
+                await self.delivery_service.send_standalone_link_media(umo, separate_media)
+            if footer is not None:
+                await self.delivery_service.send_standalone_link_footer(
+                    umo, footer, " ".join(screen_name.split()), author_username,
+                )
         except Exception as exc:
             logger.error(f"解析推文链接失败: {exc}")
             if report_errors:
@@ -952,6 +1006,8 @@ class TwitterPlugin(Star):
     @filter.command("推特解析", alias={"twitter_parse"})
     async def parse_tweet_link(self, event: AstrMessageEvent):
         """解析指定的 Twitter/X 推文链接。"""
+        if self._block_group_command(event):
+            return
         event.stop_event()
         if self.link_recognition_mode == LINK_RECOGNITION_MODE_OFF:
             yield event.plain_result("推文链接解析已关闭")
@@ -1004,6 +1060,18 @@ class TwitterPlugin(Star):
         )
         return self.subscription_service.format_recent_deliveries_for_agent(items)
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=10000)
+    async def ignore_group_bot_mentions(self, event: AstrMessageEvent):
+        """停止传播群内直接 @机器人的消息，后台轮询不受影响。"""
+        if not self.ignore_group_mentions or not event.get_group_id():
+            return
+        self_id = str(event.get_self_id() or "")
+        if self_id and any(
+            isinstance(part, At) and str(part.qq) == self_id and str(part.qq) != "all"
+            for part in event.get_messages()
+        ):
+            event.stop_event()
+
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent):
         """检测 Twitter/X 链接并解析推文。"""
@@ -1011,6 +1079,11 @@ class TwitterPlugin(Star):
             return
 
         message = event.message_str or ""
+        group_id = self._group_id(event)
+        if group_id and TWITTER_COMMAND_PATTERN.match(message) and (
+            message.lstrip().startswith("/") or getattr(event, "is_at_or_wake_command", False)
+        ):
+            return
         # AstrBot removes its configured wake prefix before dispatching handlers.
         command = TWITTER_PARSE_COMMAND_PATTERN.match(message)
         if command and (command[1] or getattr(event, "is_at_or_wake_command", False)):
@@ -1022,13 +1095,26 @@ class TwitterPlugin(Star):
 
         if not self._provider_ready:
             return
-        if is_qq_group_event(event) and not await claim_link_preview(event):
-            return
-
-        event.stop_event()
-        async for result in self._handle_tweet_link(
-            event,
-            match,
-            report_errors=False,
-        ):
-            yield result
+        limits = None
+        if group_id:
+            limits = getattr(self, "_group_link_limits", None)
+            if limits is None:
+                limits = self._group_link_limits = GroupLinkPreviewLimits()
+            sender_getter = getattr(event, "get_sender_id", None)
+            sender = str(sender_getter() or "") if callable(sender_getter) else ""
+            platform = str(getattr(event, "unified_msg_origin", "")).split(":", 1)[0]
+            if not limits.try_start(platform, group_id, sender):
+                event.stop_event()
+                return
+            started = limits.groups[(platform, group_id)]
+        try:
+            if is_qq_group_event(event) and not await claim_link_preview(event):
+                if limits is not None:
+                    limits.cancel_claim(platform, group_id, sender, started)
+                return
+            event.stop_event()
+            async for result in self._handle_tweet_link(event, match, report_errors=False):
+                yield result
+        finally:
+            if limits is not None:
+                limits.finish()

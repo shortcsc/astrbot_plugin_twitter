@@ -188,9 +188,11 @@ async def test_manual_command_never_reacts(make_plugin, command, wake):
     event.is_at_or_wake_command = wake
     assert await collect(plugin.on_message, event) == []
     event.stop_event.assert_not_called()
-    assert await collect(plugin.parse_tweet_link, event) == [(str(HIGH), "123", True)]
+    assert await collect(plugin.parse_tweet_link, event) == []
     event.stop_event.assert_called_once()
     assert reactions.calls == []
+    private = reactions.event(group="", text=f"{command} {URL}")
+    assert await collect(plugin.parse_tweet_link, private) == [(str(HIGH), "123", True)]
 
 
 @pytest.mark.asyncio

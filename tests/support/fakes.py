@@ -19,6 +19,11 @@ class Plain(_Component):
         super().__init__(text=text)
 
 
+class At(_Component):
+    def __init__(self, qq):
+        super().__init__(qq=qq)
+
+
 class Image(_Component):
     @staticmethod
     def fromURL(url):
