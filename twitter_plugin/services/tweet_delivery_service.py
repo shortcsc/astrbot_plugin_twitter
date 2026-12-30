@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from itertools import count
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, time
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,6 +25,8 @@ from .platform_support import (
     platform_instances,
 )
 from .platform_send_backoff import PlatformRateLimited, PlatformSendBackoff
+from .session_preferences import excludes_tweet, message_settings
+from .source_dedup import include_recent_deliveries, referenced_source_id, sent_source_ids
 from .subscription_service import DeliveredTweet, RecentDelivery, SkippedTweet, SubscriptionService
 from .telegram_album_service import TelegramAlbumService
 from .tweet_message_service import TranslationCycleState, TweetMessageChain, TweetMessageService
@@ -124,6 +126,7 @@ class TweetDeliveryService:
         self.telegram_albums = TelegramAlbumService(context, self.send_backoff)
         self._collected_tweets: dict[str, list[CachedTweet]] = {}
         self._pending_retweet_seen: dict[str, set[str]] = {}
+        self._pending_source_seen: dict[str, set[str]] = {}
         self._collected_skips: list[SkippedTweet] = []
 
     @property
@@ -137,6 +140,7 @@ class TweetDeliveryService:
     def clear_collected(self) -> None:
         self._collected_tweets.clear()
         self._pending_retweet_seen.clear()
+        self._pending_source_seen.clear()
         self._collected_skips.clear()
 
     @staticmethod
@@ -558,6 +562,27 @@ class TweetDeliveryService:
             return True
         # TG 已按组件发送。先确认必需截图，再发送链接和附加媒体，避免后者
         # 中断时丢失已经完整送达的正文回执，也避免失败后重发成功的截图。
+        if is_qq_official_target(self.context, umo) and any(
+            isinstance(part, Comp.Image) for part in chain
+        ):
+            text_parts = [part for part in chain if not isinstance(part, Comp.Image)]
+            image_parts = [part for part in chain if isinstance(part, Comp.Image)]
+            text_sent = not text_parts or await self.send_plain_chain_resilient(
+                umo, text_parts, on_primary_sent=on_primary_sent,
+            )
+            image_sent = False
+            for image in image_parts:
+                try:
+                    await self._send_qq_official_image(umo, image)
+                    image_sent = True
+                except PlatformRateLimited:
+                    break
+                except Exception as exc:
+                    logger.warning(f"QQ 官方附加图片发送失败: {exception_type_chain(exc)}")
+            if not text_parts and image_sent and on_primary_sent is not None:
+                on_primary_sent()
+            return text_sent and image_sent if text_parts else image_sent
+
         if not (required_images and is_telegram_target(self.context, umo)):
             try:
                 await self._send_message_checked(umo, MessageChain(chain=chain))
@@ -889,6 +914,15 @@ class TweetDeliveryService:
         latest_user_info = latest_subs[username]
         subscribers = latest_user_info.get("subscribers") or {}
         session_settings = await self.subscriptions.get_session_settings()
+        source_id = referenced_source_id(tweet_info)
+        source_history = {}
+        if source_id and any(
+            (session_settings.get(umo) or {}).get("deduplicate_sources")
+            for umo in subscribers
+        ):
+            source_history = include_recent_deliveries(
+                await self.subscriptions.get_source_history(), latest_subs, time()
+            )
         screen_name = str(
             latest_user_info.get("screen_name")
             or tweet_info.get("screen_name")
@@ -919,7 +953,8 @@ class TweetDeliveryService:
         translated_text, translate_model = None, None
         if details_available and any(
             config.get("status", True) and not config.get("media", False)
-            for config in subscribers.values()
+            and not excludes_tweet(tweet_info, config, session_settings.get(umo) or {})
+            for umo, config in subscribers.items()
         ):
             translated_text, translate_model = await self.messages.maybe_translate(
                 tweet_info,
@@ -967,6 +1002,11 @@ class TweetDeliveryService:
                 delivery_failed = True
                 continue
 
+            session = session_settings.get(umo) or {}
+            if excludes_tweet(tweet_info, sub_config, session):
+                record_skip(umo)
+                continue
+
             is_r18 = tweet_info.get("is_r18", False)
             if is_r18 and not sub_config.get("r18", False):
                 record_skip(umo)
@@ -978,6 +1018,16 @@ class TweetDeliveryService:
             ):
                 record_skip(umo)
                 continue
+
+            if source_id and session.get("deduplicate_sources"):
+                if source_id in source_history.get(umo, {}):
+                    record_skip(umo)
+                    logger.debug(f"跳过 48 小时内重复原帖 {umo}: {source_id}")
+                    continue
+                if source_id in self._pending_source_seen.get(umo, set()):
+                    # 排队中的内容尚未确认发送，等待下轮再判定。
+                    delivery_failed = True
+                    continue
 
             if should_dedup_retweet and retweet_dedup_seen is not None:
                 already_seen = self.subscriptions.retweet_seen_by_umo(
@@ -999,10 +1049,7 @@ class TweetDeliveryService:
                     delivery_failed = True
                     continue
 
-            sub_config = {
-                **sub_config,
-                "send_original": bool((session_settings.get(umo) or {}).get("send_original", True)),
-            }
+            sub_config = message_settings(sub_config, session)
             had_target = True
             if self.collective_enabled:
                 self._collected_tweets.setdefault(umo, []).append(
@@ -1022,6 +1069,7 @@ class TweetDeliveryService:
                     self._pending_retweet_seen.setdefault(umo, set()).add(
                         tweet_id
                     )
+                self._pending_source_seen.setdefault(umo, set()).update(sent_source_ids(tweet_info))
                 continue
 
             sent = await self.send_to_subscriber(
@@ -1213,11 +1261,16 @@ class TweetDeliveryService:
         """发送集体缓存，返回按推主汇总的结果和待持久化的成功摘要。"""
         if not self._collected_tweets:
             self._pending_retweet_seen.clear()
+            self._pending_source_seen.clear()
             return CollectiveFlushResult(frozenset(), frozenset(), skipped_tweets=tuple(skipped_tweets))
 
         collected = self._collected_tweets
         self._collected_tweets = {}
         latest_subs = await self.subscriptions.get_all()
+        session_settings = await self.subscriptions.get_session_settings()
+        source_history = include_recent_deliveries(
+            await self.subscriptions.get_source_history(), latest_subs, time()
+        ) if any((value or {}).get("deduplicate_sources") for value in session_settings.values()) else {}
         author_success = {
             cached_tweet.username: True
             for cached_list in collected.values()
@@ -1256,6 +1309,7 @@ class TweetDeliveryService:
                     continue
 
                 valid_tweets: list[CachedTweet] = []
+                reserved_sources: set[str] = set()
                 for cached_tweet in cached_list:
                     user_info = latest_subs.get(cached_tweet.username)
                     subscribers = (
@@ -1267,8 +1321,22 @@ class TweetDeliveryService:
                     if isinstance(sub_config, dict) and sub_config.get(
                         "status", True
                     ):
-                        cached_tweet.sub_config = sub_config
+                        source_id = referenced_source_id(cached_tweet.tweet_info)
+                        if source_id and (session_settings.get(umo) or {}).get("deduplicate_sources"):
+                            if source_id in source_history.get(umo, {}):
+                                skipped_tweets.append(SkippedTweet(
+                                    umo, cached_tweet.username,
+                                    str(cached_tweet.tweet_info.get("tweet_id") or ""),
+                                ))
+                                continue
+                            if source_id in reserved_sources:
+                                author_success[cached_tweet.username] = False
+                                continue
+                        cached_tweet.sub_config = message_settings(
+                            sub_config, session_settings.get(umo) or {}
+                        )
                         valid_tweets.append(cached_tweet)
+                        reserved_sources.update(sent_source_ids(cached_tweet.tweet_info))
                     elif sub_config is not None:
                         skipped_tweets.append(SkippedTweet(
                             umo, cached_tweet.username, str(cached_tweet.tweet_info.get("tweet_id") or "")
@@ -1435,6 +1503,7 @@ class TweetDeliveryService:
                         author_success[username] = False
         finally:
             self._pending_retweet_seen.clear()
+            self._pending_source_seen.clear()
 
         successful_authors = frozenset(
             username
