@@ -934,6 +934,10 @@ class TwitterPlugin(Star):
             translated_text, translate_model = (
                 await self.message_service.maybe_translate(tweet_info, umo)
             )
+            from .twitter_plugin.services.session_preferences import language_mode
+            session_settings = await self.subscription_service.get_session_settings()
+            link_language_mode = language_mode(session_settings.get(umo))
+            no_separate_media = bool((session_settings.get(umo) or {}).get("disable_separate_media", False))
             message = event.message_str or ""
             standalone = (
                 not report_errors and not message[:match.start()].strip()
@@ -946,10 +950,13 @@ class TwitterPlugin(Star):
                 chain, separate_media, footer = await self.message_service.build_standalone_link_preview(
                     username, tweet_info, translated_text=translated_text,
                     translate_model=translate_model, video_max_size_mb=video_limit,
+                    language_mode=link_language_mode, no_separate_media=no_separate_media,
                 )
             else:
                 chain = await self.message_service.build_message_chain(
-                    username, tweet_info, {"r18": True, "media": False, "status": True},
+                    username, tweet_info, {"r18": True, "media": False, "status": True,
+                                           "language_mode": link_language_mode,
+                                           "no_separate_media": no_separate_media},
                     translated_text=translated_text, translate_model=translate_model,
                     video_max_size_mb=video_limit,
                 )

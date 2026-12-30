@@ -7,6 +7,8 @@ from typing import Any
 from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
+from .services.known_sessions import recorded_groups
+from .services.session_preferences import LANGUAGE_MODES, language_mode
 from .services.platform_support import meta_value, platform_instances
 
 
@@ -43,6 +45,7 @@ class TwitterWebUIController:
                 "修改 Twitter 轮询间隔",
             ),
             ("settings/session-original", self.save_session_original, ["POST"], "设置会话原文发送"),
+            ("settings/session-preferences", self.save_session_preferences, ["POST"], "设置会话推送偏好"),
             (
                 "subscriptions/add",
                 self.add_subscription,
@@ -114,6 +117,8 @@ class TwitterWebUIController:
             "r18": bool(sub.get("r18", False)),
             "media_only": bool(sub.get("media", False)),
             "no_separate_media": bool(sub.get("no_separate_media", False)),
+            "hide_retweets": bool(sub.get("hide_retweets", False)),
+            "hide_quotes": bool(sub.get("hide_quotes", False)),
             "since_id": str(author.get("since_id") or ""),
         }
 
@@ -136,14 +141,19 @@ class TwitterWebUIController:
         if platform_name == "telegram":
             return await self._fetch_telegram_groups(platform)
         if platform_name in {"qq_official", "qq_official_webhook"}:
-            # QQ 官方机器人不提供通用群列表查询；已通过实际群消息保存的会话
-            # 会在 _build_overview 中按在线平台实例标记为可管理。
+            platform_id = meta_value(platform.meta(), "id")
+            try:
+                groups = await recorded_groups(self.context, platform_id) if platform_id else []
+            except Exception as exc:
+                logger.warning(f"读取 QQ 官方已记录群会话失败: {exc}")
+                return {"platform_id": platform_id, "platform_name": platform_name,
+                        "available": False, "error": "无法读取 AstrBot 已记录的群会话", "groups": []}
             return {
-                "platform_id": meta_value(platform.meta(), "id"),
+                "platform_id": platform_id,
                 "platform_name": platform_name,
                 "available": True,
                 "error": None,
-                "groups": [],
+                "groups": groups,
             }
         meta = platform.meta()
         platform_id = meta_value(meta, "id")
@@ -403,6 +413,13 @@ class TwitterWebUIController:
                 )
 
         groups = list(groups_by_umo.values())
+        for row in groups + other_sessions:
+            preferences = session_settings.get(row["umo"]) or {}
+            row["language_mode"] = language_mode(preferences)
+            row["disable_separate_media"] = bool(preferences.get("disable_separate_media", False))
+            row["hide_retweets"] = bool(preferences.get("hide_retweets", False))
+            row["hide_quotes"] = bool(preferences.get("hide_quotes", False))
+            row["deduplicate_sources"] = bool(preferences.get("deduplicate_sources", False))
         for group in groups:
             group["send_original"] = bool((session_settings.get(group["umo"]) or {}).get("send_original", True))
             group["manually_added"] = group["umo"] in registered
@@ -482,7 +499,7 @@ class TwitterWebUIController:
             return "未找到对应的 QQ 或 Telegram 平台实例", 400
 
         if meta_value(platform.meta(), "name").casefold() in {"qq_official", "qq_official_webhook"}:
-            # QQ 官方平台无法枚举群列表，仅允许管理已经建立订阅的群会话。
+            # 已记录的群可以建立首条订阅，已有订阅继续兼容。
             subs = await self.plugin.subscription_service.get_snapshot()
             umo = ":".join(parsed_umo)
             if any(
@@ -492,7 +509,12 @@ class TwitterWebUIController:
                 for author in subs.values()
             ):
                 return None
-            return "请先在目标 QQ 群内通过指令建立订阅", 400
+            source = await self._fetch_platform_groups(platform)
+            if not source["available"]:
+                return "暂时无法读取 AstrBot 已记录的群会话", 503
+            if any(group["group_id"] == session_id for group in source["groups"]):
+                return None
+            return "请先让 AstrBot 收到目标群消息，再刷新面板", 400
 
         if meta_value(platform.meta(), "name") == "telegram":
             # Bot API 不能枚举或验证任意话题，话题只能从已建立的订阅中选择。
@@ -677,7 +699,7 @@ class TwitterWebUIController:
             return error_response("推主用户名格式不正确", status_code=400)
 
         changes = {}
-        for field in ("enabled", "r18", "media_only", "no_separate_media"):
+        for field in ("enabled", "r18", "media_only", "no_separate_media", "hide_retweets", "hide_quotes"):
             if field not in payload:
                 continue
             if type(payload[field]) is not bool:
@@ -694,6 +716,32 @@ class TwitterWebUIController:
         if not result["ok"]:
             return error_response("没有找到这条订阅", status_code=404)
         return json_response({"saved": True, "username": result["username"]})
+
+    async def save_session_preferences(self):
+        payload = await self._payload()
+        if payload is None or self._parse_umo(payload.get("umo")) is None:
+            return error_response("会话 UMO 格式不正确", status_code=400)
+        changes = {}
+        if "language_mode" in payload:
+            if payload["language_mode"] not in LANGUAGE_MODES:
+                return error_response("语言选项不正确", status_code=400)
+            changes["language_mode"] = payload["language_mode"]
+        if "disable_separate_media" in payload:
+            if type(payload["disable_separate_media"]) is not bool:
+                return error_response("媒体设置必须是布尔值", status_code=400)
+            changes["disable_separate_media"] = payload["disable_separate_media"]
+        for field in ("hide_retweets", "hide_quotes", "deduplicate_sources"):
+            if field in payload:
+                if type(payload[field]) is not bool:
+                    return error_response(f"{field} 必须是布尔值", status_code=400)
+                changes[field] = payload[field]
+        if not changes:
+            return error_response("缺少会话设置", status_code=400)
+        overview = await self._build_overview()
+        if not any(row["umo"] == payload["umo"] for row in overview["groups"] + overview["other_sessions"]):
+            return error_response("没有找到这个会话", status_code=404)
+        await self.plugin.subscription_service.set_session_preferences(payload["umo"], changes)
+        return json_response({"saved": True})
 
     async def save_session_original(self):
         payload = await self._payload()

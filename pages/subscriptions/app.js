@@ -60,7 +60,7 @@ function busy() {
 }
 
 function syncBusy() {
-  document.querySelectorAll(".page-shell button, .page-shell input").forEach((control) => {
+  document.querySelectorAll(".page-shell button, .page-shell input, .page-shell select").forEach((control) => {
     // Dialogs manage their own controls, including the active batch stop button.
     if (!control.closest("dialog")) control.disabled = Boolean(busy());
   });
@@ -185,7 +185,8 @@ function subscriptionRow(session, subscription) {
         el("span", { class: "author-handle" }, `@${subscription.username} `,
           el("span", { class: "history-link" }, "最近推送 ↗")))),
     el("div", { class: "subscription-switches" },
-      ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"], ["no_separate_media", "不单独发媒体"]].map(([field, label]) =>
+      ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"], ["no_separate_media", "不单独发媒体"],
+        ["hide_retweets", "不看转推"], ["hide_quotes", "不看引用"]].map(([field, label]) =>
         el("label", { class: "switch-field" },
           el("input", { type: "checkbox", "data-subscription-field": field,
             ...target, checked: Boolean(subscription[field]) }), el("span", {}, label)))),
@@ -208,9 +209,21 @@ function renderDetail() {
     ? el("label", { class: "group-switch" },
       el("input", { id: "group-status", type: "checkbox", "data-umo": session.umo, checked: allEnabled }),
       el("span", {}, "全部推送")) : null;
-  const originalSwitch = el("label", { class: "group-switch", title: "关闭后优先发送译文；翻译失败时回退原文" },
-    el("input", { id: "session-original", type: "checkbox", "data-umo": session.umo,
-      checked: session.send_original !== false }), el("span", {}, "发送原语言内容"));
+  const languageSelect = el("label", { class: "session-preference" },
+    el("span", {}, "发送语言"),
+    el("select", { id: "session-language", "data-umo": session.umo },
+      ...[["translation", "只发翻译"], ["original", "只发原文"], ["both", "翻译原文都发"]].map(([value, label]) =>
+        el("option", { value, selected: value === (session.language_mode ?? (session.send_original === false ? "translation" : "both")) }, label))));
+  const mediaSwitch = el("label", { class: "group-switch", title: "开启后本会话所有订阅均不单独发送媒体，关闭后恢复各订阅设置" },
+    el("input", { id: "session-no-media", type: "checkbox", "data-umo": session.umo,
+      checked: session.disable_separate_media === true }), el("span", {}, "全部不单独发媒体"));
+  const filterSwitches = [["hide_retweets", "不看所有转推"], ["hide_quotes", "不看所有引用"],
+    ["deduplicate_sources", "去重转发"]].map(([field, label]) =>
+    el("label", { class: "group-switch", title: field === "deduplicate_sources"
+      ? "48 小时内已发送过的原帖不再通过转推或引用重复推送"
+      : "开启后过滤本会话所有订阅，关闭后恢复各订阅设置" },
+      el("input", { type: "checkbox", "data-session-filter": field, "data-umo": session.umo,
+        checked: session[field] === true }), el("span", {}, label)));
   const removeGroup = isGroup && session.manually_added && !session.subscriptions.length
     ? el("button", { class: "secondary-button delete-group-button", type: "button",
       "data-remove-telegram-group": true, "data-umo": session.umo }, "删除群组") : null;
@@ -239,7 +252,7 @@ function renderDetail() {
       el("div", { class: "detail-heading" }, el("h2", {}, name),
         el("p", {}, el("span", { class: "type-badge" }, isGroup ? "群聊" : "其他会话"),
           `${id} · ${session.platform_id}`)),
-      el("div", { class: "detail-actions" }, originalSwitch, groupSwitch, clearGroup, removeGroup)),
+      el("div", { class: "detail-actions" }, languageSelect, mediaSwitch, ...filterSwitches, groupSwitch, clearGroup, removeGroup)),
     ...(addSection ? [addSection] : []),
     el("section", { class: "subscription-section" },
       el("div", { class: "subscription-heading" },
@@ -534,10 +547,22 @@ elements.detailView.addEventListener("change", async (event) => {
     );
     return;
   }
-  if (event.target.id === "session-original") {
-    await saveAndReload("settings/session-original", {
-      umo: event.target.dataset.umo, enabled: event.target.checked,
-    }, "会话原语言设置已保存");
+  if (event.target.id === "session-language") {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, language_mode: event.target.value,
+    }, "会话语言设置已保存");
+    return;
+  }
+  if (event.target.id === "session-no-media") {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, disable_separate_media: event.target.checked,
+    }, "会话媒体设置已保存");
+    return;
+  }
+  if (event.target.dataset.sessionFilter) {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, [event.target.dataset.sessionFilter]: event.target.checked,
+    }, "会话转推引用过滤设置已保存");
     return;
   }
   if (event.target.id === "group-status") {
