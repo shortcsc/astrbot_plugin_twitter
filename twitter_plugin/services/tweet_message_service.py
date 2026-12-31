@@ -21,6 +21,8 @@ from ..twitter_renderer import (
     tweet_card_page_contexts,
 )
 from .avatar_cache_service import AvatarCacheService
+from .session_preferences import language_mode as resolve_language_mode
+from .source_dedup import is_media_quote
 from ..twitter_diagnostics import anchor, exception_type_chain, reference
 from ..twitter_article import article_text
 
@@ -640,6 +642,9 @@ class TweetMessageService:
         has_media = self.tweet_has_media(tweet_info)
         text_emitted = not (self.settings.no_text and has_media and not (sub_config or {}).get("force_text")) and bool(text)
         if text_emitted:
+            if (resolve_language_mode(sub_config) == "both" and translated_text
+                    and str(tweet_info.get("text") or "").strip() != translated_text.strip()):
+                append_text_section(str(tweet_info.get("text") or ""))
             append_text_section(text)
             if translate_model and translated_text is not None:
                 append_text_section(f"（由 {translate_model} 翻译自原文）")
@@ -656,6 +661,10 @@ class TweetMessageService:
             )
             append_text_section(f"{nickname} 引用了 {quote_display} 的帖子")
             if quote_text:
+                quote_translation = quote.get("translated_text")
+                if (resolve_language_mode(sub_config) == "both" and quote_translation
+                        and str(quote.get("text") or "").strip() != str(quote_translation).strip()):
+                    append_text_section(str(quote.get("text") or ""))
                 append_text_section(quote_text)
                 if translate_model and quote.get("translated_text"):
                     append_text_section(f"（由 {translate_model} 翻译自原文）")
@@ -723,17 +732,21 @@ class TweetMessageService:
     async def build_standalone_link_preview(
         self, username: str, tweet_info: dict, *, translated_text: str | None = None,
         translate_model: str | None = None, video_max_size_mb: int | None = None,
+        language_mode: str = "translation", no_separate_media: bool = False,
     ) -> tuple[list, list, Comp.Plain | None]:
         """独立聊天链接只显示译文，主帖媒体另外发送。"""
         media = []
-        if not tweet_info.get("retweet"):
-            await self.append_media_components(
-                media, tweet_info.get("images") or [], tweet_info.get("videos") or [],
-                video_max_size_mb=video_max_size_mb, force=True,
-            )
+        if not tweet_info.get("retweet") and not no_separate_media:
+            if is_media_quote(tweet_info):
+                await self.append_tweet_media(media, tweet_info, video_max_size_mb=video_max_size_mb)
+            else:
+                await self.append_media_components(
+                    media, tweet_info.get("images") or [], tweet_info.get("videos") or [],
+                    video_max_size_mb=video_max_size_mb, force=True,
+                )
         chain = await self.build_message_chain(
             username, tweet_info, {
-                "send_original": False, "no_separate_media": True,
+                "language_mode": language_mode, "no_separate_media": True,
                 "force_text": True, "defer_tweet_link": True,
             },
             translated_text=translated_text, translate_model=translate_model,
@@ -770,7 +783,15 @@ class TweetMessageService:
                 chain, required_images=[part for part in chain if isinstance(part, Comp.Image)],
                 media_source=(caption, display_name, author),
             )
-        if sub_config and not sub_config.get("send_original", True):
+        mode = resolve_language_mode(sub_config)
+        if mode == "original":
+            tweet_info = copy.deepcopy(tweet_info)
+            for part in (tweet_info, tweet_info.get("quote") or {}):
+                for key in ("translated_text", "translated_article", "translated_article_lead"):
+                    part.pop(key, None)
+            translated_text = None
+            translate_model = None
+        elif mode == "translation":
             quote = tweet_info.get("quote") or {}
             has_translation = bool(translated_text or quote.get("translated_text")
                                    or tweet_info.get("translated_article") or quote.get("translated_article"))
@@ -910,11 +931,14 @@ class TweetMessageService:
         self, chain: list, tweet_info: dict, *, sub_config: dict | None = None,
         video_max_size_mb: int | None = None,
     ) -> None:
-        """仅追加主帖作者自己的媒体，转帖和引用原帖的媒体保留在截图中。"""
+        """仅独立发送主帖作者添加的媒体，不发送被引用原帖的媒体。"""
         if tweet_info.get("retweet") or not self.separate_media_enabled(sub_config):
             return
+        images = list(tweet_info.get("images") or [])
+        videos = list(tweet_info.get("videos") or [])
+        # Only send media attached to the main tweet.
         await self.append_media_components(
-            chain, tweet_info.get("images") or [], tweet_info.get("videos") or [],
+            chain, images, videos,
             video_max_size_mb=video_max_size_mb,
         )
 

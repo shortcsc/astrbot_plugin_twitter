@@ -5,17 +5,21 @@ import copy
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import time
 from typing import Any
 
 from astrbot.api import logger
 
 from ..twitter_diagnostics import anchor, reference
+from .source_dedup import recent_sources, sent_source_ids
 
 
 KV_SUBS_KEY = "twitter_subs"
 KV_RETWEET_DEDUP_KEY = "twitter_retweet_dedup_seen"
 KV_TELEGRAM_GROUPS_KEY = "twitter_telegram_groups"
+KV_HIDDEN_GROUPS_KEY = "twitter_hidden_groups"
 KV_SESSION_SETTINGS_KEY = "twitter_session_settings"
+KV_SOURCE_DEDUP_KEY = "twitter_source_dedup_seen"
 RETWEET_DEDUP_MAX_ITEMS = 500
 PROCESSED_TWEET_MAX_ITEMS = 500
 PENDING_TWEET_MAX_ITEMS = 500
@@ -35,6 +39,7 @@ class RecentDelivery:
     umo: str
     username: str
     record: dict
+    source_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,11 +94,57 @@ class SubscriptionService:
         data = await self._get_kv_data(KV_SESSION_SETTINGS_KEY, {})
         return copy.deepcopy(data) if isinstance(data, dict) else {}
 
+    async def get_source_history(self) -> dict:
+        return recent_sources(await self._get_kv_data(KV_SOURCE_DEDUP_KEY, {}), time())
+
+    async def _save_source_history(self, deliveries: tuple[RecentDelivery, ...]) -> None:
+        """Called under the subscription lock after confirmed sends."""
+        if not any(item.source_ids for item in deliveries):
+            return
+        try:
+            now = time()
+            history = await self.get_source_history()
+            for item in deliveries:
+                try:
+                    stamp = datetime.fromisoformat(item.record["delivered_at"]).timestamp()
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not item.source_ids:
+                    continue
+                entries = history.setdefault(item.umo, {})
+                for source_id in item.source_ids:
+                    entries[source_id] = max(entries.get(source_id, 0), stamp)
+            await self._put_kv_data(KV_SOURCE_DEDUP_KEY, recent_sources(history, now))
+        except Exception as exc:
+            # A history failure must not cause a confirmed message to be sent again.
+            logger.warning(f"保存原帖去重记录失败: {exc}")
+
     async def set_session_original(self, umo: str, enabled: bool) -> None:
         async with self._lock:
             settings = await self.get_session_settings()
-            settings[umo] = {**settings.get(umo, {}), "send_original": enabled}
+            settings[umo] = {**settings.get(umo, {}), "send_original": enabled,
+                             "language_mode": "both" if enabled else "translation"}
             await self._put_kv_data(KV_SESSION_SETTINGS_KEY, settings)
+
+    async def set_session_preferences(self, umo: str, changes: dict) -> None:
+        async with self._lock:
+            settings = await self.get_session_settings()
+            settings[umo] = {**settings.get(umo, {}), **changes}
+            await self._put_kv_data(KV_SESSION_SETTINGS_KEY, settings)
+
+    async def get_hidden_groups(self) -> dict:
+        """Return display-only group preferences, independent of subscriptions."""
+        data = await self._get_kv_data(KV_HIDDEN_GROUPS_KEY, {})
+        return copy.deepcopy(data) if isinstance(data, dict) else {}
+
+    async def set_group_hidden(self, umo: str, group_name: str, hidden: bool) -> None:
+        async with self._lock:
+            groups = await self.get_hidden_groups()
+            if hidden:
+                groups[umo] = {"group_name": group_name}
+            else:
+                groups.pop(umo, None)
+            await self._put_kv_data(KV_HIDDEN_GROUPS_KEY, groups)
 
     async def get_telegram_groups(self) -> dict:
         """独立保存手动添加的群，即使还没有推主订阅也能在列表中显示。"""
@@ -381,6 +432,8 @@ class SubscriptionService:
                 "r18": "r18",
                 "media_only": "media",
                 "no_separate_media": "no_separate_media",
+                "hide_retweets": "hide_retweets",
+                "hide_quotes": "hide_quotes",
             }
             for field, value in changes.items():
                 target = field_map.get(field)
@@ -532,7 +585,7 @@ class SubscriptionService:
             "is_retweet": bool(tweet_info.get("retweet")),
             "has_media": has_media,
         }
-        return RecentDelivery(umo, username, record)
+        return RecentDelivery(umo, username, record, sent_source_ids(tweet_info))
 
     @classmethod
     def _apply_recent_deliveries(cls, subs: dict, deliveries: tuple[RecentDelivery, ...]) -> bool:
@@ -558,6 +611,7 @@ class SubscriptionService:
             return
         async with self._lock:
             subs = copy.deepcopy(await self.get_all())
+            await self._save_source_history(deliveries)
             if self._apply_recent_deliveries(subs, deliveries):
                 await self.save_all(subs)
 
@@ -603,10 +657,12 @@ class SubscriptionService:
                     if confirmation.tweet_id not in pending_ids:
                         subscriber[field] = [*pending_ids, confirmation.tweet_id]
                         changed = True
-            history_changed = self._apply_recent_deliveries(subs, tuple(
+            confirmed = tuple(
                 delivery for delivery in recent_deliveries
                 if is_uncommitted(delivery.username, str(delivery.record.get("tweet_id") or ""))
-            ))
+            )
+            await self._save_source_history(confirmed)
+            history_changed = self._apply_recent_deliveries(subs, confirmed)
             for username, items in (pending_tweet_items or {}).items():
                 key = self.find_key(subs, username)
                 if key is None:
@@ -819,6 +875,7 @@ class SubscriptionService:
                 author_info["since_id"] = next_id
                 changed = True
 
+            await self._save_source_history(recent_deliveries)
             history_changed = self._apply_recent_deliveries(subs, recent_deliveries)
             committed_ids = set(normalized_ids)
             effective_cursor = str(author_info.get("since_id") or "")

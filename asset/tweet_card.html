@@ -5,6 +5,22 @@
     <meta name="viewport" content="width=760, initial-scale=1">
     <style>
     {% set render_scale = render_scale|default(1) %}
+    /* Prefer installed color emoji fonts for pictographs. Keep text in the original font. */
+    @font-face {
+      font-family: "Tweet Color Emoji";
+      src: local("Noto Color Emoji"), local("Segoe UI Emoji"), local("Apple Color Emoji");
+      font-weight: normal;
+      unicode-range: U+00A9, U+00AE, U+200D, U+20E3, U+2122, U+2194-2199,
+        U+21A9-21AA, U+2300-23FF, U+2600-27BF, U+2B00-2BFF, U+3030,
+        U+303D, U+3297, U+3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+    }
+    /* Use a symbol font for text arrows, which can have poor metrics in the handwritten font. */
+    @font-face {
+      font-family: "Tweet Symbols";
+      src: local("Segoe UI Symbol"), local("DejaVu Sans"), local("Noto Sans Symbols");
+      font-weight: normal;
+      unicode-range: U+2190-2193, U+219A-21A8, U+21AB-21FF;
+    }
     * { box-sizing: border-box; }
     html.theme-dark {
       --bg: #000;
@@ -37,14 +53,14 @@
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: "大签字笔体", "Segoe UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+      font-family: "Tweet Color Emoji", "Tweet Symbols", "大签字笔体", "Segoe UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
     }
     .shot {
       width: 760px;
       zoom: {{ render_scale }};
       background: var(--bg);
       border: 1px solid var(--border);
-      padding: 20px 20px 16px;
+      padding: 20px 20px 10px;
       overflow: hidden;
     }
     .retweet-line {
@@ -66,7 +82,7 @@
       display: grid;
       grid-template-columns: 56px minmax(0, 1fr);
       gap: 12px;
-      padding-bottom: 12px;
+      padding-bottom: 4px;
     }
     .avatar {
       width: 48px;
@@ -188,6 +204,11 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 2px;
+    }
+    /* The unused fourth cell follows the card background in three-image grids. */
+    .media-grid.three::after {
+      content: "";
+      background: var(--bg);
     }
     .media {
       position: relative;
@@ -352,7 +373,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      margin-top: 12px;
+      margin-top: 7px;
       color: var(--muted);
       font-size: 16px;
       line-height: 24px;
@@ -370,7 +391,7 @@
       margin-right: 4px;
     }
     .action svg { width: 20px; height: 20px; margin-right: 9px; fill: none; stroke: currentColor; stroke-width: 1.7; }
-    .actions { padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; }
+    .actions { padding-top: 7px; border-top: 1px solid var(--border); font-size: 14px; }
     .article-content { margin-top: 20px; overflow-wrap: anywhere; }
     .article-cover { width: 100%; height: auto; display: block; border-radius: 16px; margin-bottom: 24px; }
     .article-title { font-size: 32px; line-height: 1.2; font-weight: 800; letter-spacing: -.5px; margin: 0 0 22px; }
@@ -391,7 +412,7 @@
     .quote-card .article-content { padding: 0 14px; }
     .quote-card .article-title { font-size: 26px; }
     .quote-card .article-block { font-size: 17px; }
-    .post-date { color: var(--muted); font-size: 15px; line-height: 22px; margin-top: 18px; }
+    .post-date { color: var(--muted); font-size: 15px; line-height: 22px; margin-top: 10px; }
     .action-count {
       color: var(--muted);
       overflow: hidden;

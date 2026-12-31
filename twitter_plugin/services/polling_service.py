@@ -28,6 +28,11 @@ from .tweet_delivery_service import (
 )
 from .tweet_message_service import TranslationCycleState
 
+# Only timeline discovery runs concurrently. Delivery and cursor commits stay serial.
+TIMELINE_WORKERS = 2
+TIMELINE_START_INTERVAL_SECONDS = 1.5
+TIMELINE_RESULT_QUEUE_SIZE = 4
+
 
 @dataclass(frozen=True, slots=True)
 class PollingSettings:
@@ -227,60 +232,87 @@ class PollingService:
     async def _check_round(self, subscribe_list: dict, stats: PollRoundStats) -> None:
         if not subscribe_list:
             return
-        results: list[bool] = []
+        authors = iter(subscribe_list.items())
+        results = asyncio.Queue(maxsize=TIMELINE_RESULT_QUEUE_SIZE)
+        start_lock = asyncio.Lock()
+        loop = asyncio.get_running_loop()
+        next_start = 0.0
         translation_cycle = TranslationCycleState()
-        for username, info in subscribe_list.items():
-            check_completed = False
-            stats.checked += 1
-            try:
-                result = await self.check_user(username, info, cycle=translation_cycle, stats=stats)
-                results.append(result)
-                stats.checks_failed += int(not result)
-                check_completed = True
-            except Exception as exc:
-                logger.error(f"检查 {username} 推文失败: {exc}")
-                results.append(False)
-                stats.checks_failed += 1
 
-            if (
-                self.settings.data_provider == DATA_PROVIDER_FXTWITTER
-                and not bool(getattr(self.twitter_api, "is_ready", True))
-            ):
-                logger.warning(
-                    "FxTwitter API 当前不可用，停止检查本轮剩余推主"
-                )
-                break
-            if check_completed:
-                await asyncio.sleep(3)
+        async def discover() -> None:
+            nonlocal next_start
+            while True:
+                try:
+                    username, info = next(authors)
+                except StopIteration:
+                    return
+                prefetched = None
+                try:
+                    # Retry windows must retain their original metadata and handling.
+                    pending = SubscriptionService.pending_tweet_items(info) or any(
+                        config.get("pending_delivery_ids") or config.get("pending_skip_ids")
+                        for config in info.get("subscribers", {}).values()
+                    )
+                    if not pending:
+                        async with start_lock:
+                            delay = max(0.0, next_start - loop.time())
+                            if delay:
+                                await asyncio.sleep(delay)
+                            next_start = loop.time() + TIMELINE_START_INTERVAL_SECONDS
+                        items = await self.twitter_api.get_user_timeline_items(
+                            username, info.get("since_id", ""),
+                        )
+                        prefetched = (items, None)
+                except Exception as exc:
+                    prefetched = (None, exc)
+                await results.put((username, info, prefetched))
+
+        workers = [asyncio.create_task(discover())
+                   for _ in range(min(TIMELINE_WORKERS, len(subscribe_list)))]
+        try:
+            for _ in range(len(subscribe_list)):
+                username, info, prefetched = await results.get()
+                stats.checked += 1
+                try:
+                    result = await self.check_user(
+                        username, info, cycle=translation_cycle, stats=stats, prefetched=prefetched,
+                    )
+                    stats.checks_failed += int(not result)
+                except Exception as exc:
+                    logger.error(f"检查 {username} 推文失败: {exc}")
+                    stats.checks_failed += 1
+                if (
+                    self.settings.data_provider == DATA_PROVIDER_FXTWITTER
+                    and not bool(getattr(self.twitter_api, "is_ready", True))
+                ):
+                    logger.warning("FxTwitter API 当前不可用，停止检查本轮剩余推主")
+                    break
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
         if self.delivery.collective_enabled:
             await self.flush_pending_collective()
-
         if translation_cycle.skipped:
-            logger.info(
-                f"本轮因翻译服务连续失败，{translation_cycle.skipped} 条推文使用原文"
-            )
-
+            logger.info(f"本轮因翻译服务连续失败，{translation_cycle.skipped} 条推文使用原文")
         if (
             self.settings.data_provider == DATA_PROVIDER_NITTER
             and not self.settings.custom_nitter_url
-            and results
+            and stats.checked
+            and (stats.checked - stats.checks_failed) < stats.checked / 2
+            and self.settings.website_list
         ):
-            success_count = sum(1 for result in results if result)
-            if (
-                success_count < len(results) / 2
-                and self.settings.website_list
-            ):
-                new_url = get_next_website(
-                    list(self.settings.website_list),
-                    self.twitter_api.nitter_url,
-                )
-                if new_url and new_url != self.twitter_api.nitter_url:
-                    logger.info(f"当前镜像站出错过多，切换至: {new_url}")
-                    self.twitter_api.nitter_url = new_url
+            new_url = get_next_website(
+                list(self.settings.website_list), self.twitter_api.nitter_url,
+            )
+            if new_url and new_url != self.twitter_api.nitter_url:
+                logger.info(f"当前镜像站出错过多，切换至: {new_url}")
+                self.twitter_api.nitter_url = new_url
+
     async def check_user(
         self, username: str, info: dict, cycle: TranslationCycleState | None = None,
-        *, stats: PollRoundStats | None = None,
+        *, stats: PollRoundStats | None = None, prefetched=None,
     ) -> bool:
         """检查一个推主的新推文，并仅推进已成功处理的游标。"""
         started = perf_counter()
@@ -321,10 +353,13 @@ class PollingService:
             retrying = bool(new_tweet_items)
             retry_count = len(new_tweet_items)
             if not new_tweet_items:
-                new_tweet_items = await self.twitter_api.get_user_timeline_items(
-                    username,
-                    since_id,
-                )
+                if prefetched is None:
+                    new_tweet_items = await self.twitter_api.get_user_timeline_items(username, since_id)
+                else:
+                    items, error = prefetched
+                    if error is not None:
+                        raise error
+                    new_tweet_items = items or []
             # 按原帖 ID 顺序处理，避免较新的游标越过窗口中的旧转帖。
             # 固定失败窗口限制接纳数量，不丢弃已经成功会话的去重凭据。
             new_tweet_items = sorted(

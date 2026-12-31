@@ -60,7 +60,7 @@ function busy() {
 }
 
 function syncBusy() {
-  document.querySelectorAll(".page-shell button, .page-shell input").forEach((control) => {
+  document.querySelectorAll(".page-shell button, .page-shell input, .page-shell select").forEach((control) => {
     // Dialogs manage their own controls, including the active batch stop button.
     if (!control.closest("dialog")) control.disabled = Boolean(busy());
   });
@@ -88,13 +88,12 @@ function setSaving(saving) {
 
 function currentSessions() {
   if (!state.overview) return [];
-  return state.view === "groups"
-    ? state.overview.groups
-    : state.overview.other_sessions;
+  if (state.view === "hidden") return state.overview.hidden_groups || [];
+  return state.view === "groups" ? state.overview.groups : state.overview.other_sessions;
 }
 
 function sessionSearchText(session) {
-  if (state.view === "groups") {
+  if (state.view !== "others") {
     return `${session.group_name} ${session.group_id} ${session.platform_id}`;
   }
   return `${session.session_name} ${session.session_id} ${session.platform_id}`;
@@ -149,11 +148,11 @@ function renderRuntime() {
 
 function renderSessionList() {
   const sessions = filteredSessions();
-  const isGroup = state.view === "groups";
+  const isGroup = state.view !== "others";
   elements.sessionSearch.placeholder = isGroup ? "搜索群名或群号" : "搜索会话";
   if (!sessions.length) {
     elements.sessionList.replaceChildren(emptyState(
-      state.search ? "没有匹配结果" : isGroup ? "暂无群聊" : "暂无其他会话",
+      state.search ? "没有匹配结果" : state.view === "hidden" ? "暂无隐藏群聊" : isGroup ? "暂无群聊" : "暂无其他会话",
       state.search ? "请尝试其他关键词" : "当前没有可管理的会话", "list-empty"));
     return;
   }
@@ -185,7 +184,8 @@ function subscriptionRow(session, subscription) {
         el("span", { class: "author-handle" }, `@${subscription.username} `,
           el("span", { class: "history-link" }, "最近推送 ↗")))),
     el("div", { class: "subscription-switches" },
-      ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"], ["no_separate_media", "不单独发媒体"]].map(([field, label]) =>
+      ...[["enabled", "推送"], ["r18", "R18"], ["media_only", "仅媒体"], ["no_separate_media", "不单独发媒体"],
+        ["hide_retweets", "不看转推"], ["hide_quotes", "不看引用"]].map(([field, label]) =>
         el("label", { class: "switch-field" },
           el("input", { type: "checkbox", "data-subscription-field": field,
             ...target, checked: Boolean(subscription[field]) }), el("span", {}, label)))),
@@ -200,6 +200,17 @@ function renderDetail() {
     elements.detailView.replaceChildren(emptyState("未选择会话", "从列表中选择一个会话"));
     return;
   }
+  if (state.view === "hidden") {
+    elements.detailView.replaceChildren(
+      el("header", { class: "detail-header" },
+        el("div", { class: "detail-heading" }, el("h2", {}, session.group_name),
+          el("p", {}, `${session.group_id} · ${session.platform_id}`)),
+        el("button", { class: "secondary-button", type: "button",
+          "data-group-visibility": "restore", "data-umo": session.umo }, "恢复群聊")),
+      el("p", { class: "field-hint" }, `已从群聊列表隐藏。原有 ${session.subscriptions.length} 个订阅保持不变。`));
+    syncBusy();
+    return;
+  }
   const isGroup = state.view === "groups";
   const name = isGroup ? session.group_name : session.session_name;
   const id = isGroup ? session.group_id : session.session_id;
@@ -208,12 +219,27 @@ function renderDetail() {
     ? el("label", { class: "group-switch" },
       el("input", { id: "group-status", type: "checkbox", "data-umo": session.umo, checked: allEnabled }),
       el("span", {}, "全部推送")) : null;
-  const originalSwitch = el("label", { class: "group-switch", title: "关闭后优先发送译文；翻译失败时回退原文" },
-    el("input", { id: "session-original", type: "checkbox", "data-umo": session.umo,
-      checked: session.send_original !== false }), el("span", {}, "发送原语言内容"));
+  const languageSelect = el("label", { class: "session-preference" },
+    el("span", {}, "发送语言"),
+    el("select", { id: "session-language", "data-umo": session.umo },
+      ...[["translation", "只发翻译"], ["original", "只发原文"], ["both", "翻译原文都发"]].map(([value, label]) =>
+        el("option", { value, selected: value === (session.language_mode ?? (session.send_original === false ? "translation" : "both")) }, label))));
+  const mediaSwitch = el("label", { class: "group-switch", title: "开启后本会话所有订阅均不单独发送媒体，关闭后恢复各订阅设置" },
+    el("input", { id: "session-no-media", type: "checkbox", "data-umo": session.umo,
+      checked: session.disable_separate_media === true }), el("span", {}, "全部不单独发媒体"));
+  const filterSwitches = [["hide_retweets", "不看所有转推"], ["hide_quotes", "不看所有引用"],
+    ["deduplicate_sources", "去重转发"]].map(([field, label]) =>
+    el("label", { class: "group-switch", title: field === "deduplicate_sources"
+      ? "48 小时内已发送过的原帖不再通过转推或引用重复推送"
+      : "开启后过滤本会话所有订阅，关闭后恢复各订阅设置" },
+      el("input", { type: "checkbox", "data-session-filter": field, "data-umo": session.umo,
+        checked: session[field] === true }), el("span", {}, label)));
   const removeGroup = isGroup && session.manually_added && !session.subscriptions.length
     ? el("button", { class: "secondary-button delete-group-button", type: "button",
       "data-remove-telegram-group": true, "data-umo": session.umo }, "删除群组") : null;
+  const hideGroup = isGroup
+    ? el("button", { class: "secondary-button", type: "button",
+      "data-group-visibility": "hide", "data-umo": session.umo }, "隐藏群聊") : null;
   const clearGroup = isGroup && session.subscriptions.length
     ? el("button", { class: "secondary-button delete-group-button", type: "button",
       "data-clear-group-subscriptions": true, "data-umo": session.umo }, "清空订阅") : null;
@@ -239,7 +265,7 @@ function renderDetail() {
       el("div", { class: "detail-heading" }, el("h2", {}, name),
         el("p", {}, el("span", { class: "type-badge" }, isGroup ? "群聊" : "其他会话"),
           `${id} · ${session.platform_id}`)),
-      el("div", { class: "detail-actions" }, originalSwitch, groupSwitch, clearGroup, removeGroup)),
+      el("div", { class: "detail-actions" }, languageSelect, mediaSwitch, ...filterSwitches, groupSwitch, hideGroup, clearGroup, removeGroup)),
     ...(addSection ? [addSection] : []),
     el("section", { class: "subscription-section" },
       el("div", { class: "subscription-heading" },
@@ -534,10 +560,22 @@ elements.detailView.addEventListener("change", async (event) => {
     );
     return;
   }
-  if (event.target.id === "session-original") {
-    await saveAndReload("settings/session-original", {
-      umo: event.target.dataset.umo, enabled: event.target.checked,
-    }, "会话原语言设置已保存");
+  if (event.target.id === "session-language") {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, language_mode: event.target.value,
+    }, "会话语言设置已保存");
+    return;
+  }
+  if (event.target.id === "session-no-media") {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, disable_separate_media: event.target.checked,
+    }, "会话媒体设置已保存");
+    return;
+  }
+  if (event.target.dataset.sessionFilter) {
+    await saveAndReload("settings/session-preferences", {
+      umo: event.target.dataset.umo, [event.target.dataset.sessionFilter]: event.target.checked,
+    }, "会话转推引用过滤设置已保存");
     return;
   }
   if (event.target.id === "group-status") {
@@ -565,6 +603,22 @@ elements.detailView.addEventListener("click", (event) => {
   }
   if (event.target.closest("#open-batch")) {
     openBatch();
+    return;
+  }
+  const visibility = event.target.closest("[data-group-visibility]");
+  if (visibility) {
+    const session = selectedSession();
+    if (!session || session.umo !== visibility.dataset.umo) return;
+    if (visibility.dataset.groupVisibility === "restore" && state.view === "hidden") {
+      saveAndReload("groups/visibility", { umo: session.umo, hidden: false }, "群聊已恢复显示");
+    } else if (visibility.dataset.groupVisibility === "hide" && state.view === "groups") {
+      state.removeTarget = { kind: "hide-group", umo: session.umo };
+      elements.removeDialogTitle.textContent = "隐藏群聊";
+      elements.removeDialogText.textContent = `确定隐藏「${session.group_name}」吗？原有订阅和推送保持不变，可在「已隐藏」中恢复。`;
+      elements.confirmRemove.textContent = "隐藏";
+      elements.removeDialog.returnValue = "";
+      elements.removeDialog.showModal();
+    }
     return;
   }
   const clearGroup = event.target.closest("[data-clear-group-subscriptions]");
@@ -612,6 +666,10 @@ elements.removeDialog.addEventListener("close", async () => {
   }
   const target = state.removeTarget;
   state.removeTarget = null;
+  if (target.kind === "hide-group") {
+    await saveAndReload("groups/visibility", { umo: target.umo, hidden: true }, "群聊已隐藏");
+    return;
+  }
   if (target.kind === "group-subscriptions") {
     const saved = await saveAndReload("subscriptions/group-clear", {umo: target.umo}, "已清空本群订阅");
     if (saved) {
