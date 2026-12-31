@@ -100,7 +100,7 @@ def tweet_card_render_options(context: dict | None = None) -> dict:
     }
     tweet = (context or {}).get("tweet") or {}
     has_article = tweet.get("article") or (tweet.get("quote") or {}).get("article")
-    if context and not _tweet_has_media(context) and not has_article:
+    if context and not _tweet_has_media(context) and not has_article and not tweet.get("card"):
         options["clip"] = {
             "x": 0,
             "y": 0,
@@ -208,7 +208,7 @@ def estimate_tweet_card_height(context: dict) -> int:
     if tweet.get("translation_note"):
         main_height += 10 + 21
     if tweet.get("date"):
-        main_height += 18 + 22
+        main_height += 10 + 22
 
     quote_height = _estimate_quote_logical_height(tweet.get("quote") or {})
     if quote_height:
@@ -222,9 +222,9 @@ def estimate_tweet_card_height(context: dict) -> int:
     if media_height:
         main_height += 12 + media_height
 
-    main_height += 12 + 24 + 12
+    main_height += 7 + 24 + 7 + 1
 
-    logical_height = 38 + 2 + max(48, main_height)
+    logical_height = 30 + 2 + 4 + max(48, main_height)
     if tweet.get("retweet_label"):
         logical_height += 26
 

@@ -8,6 +8,7 @@ AstrBot Twitter 推文转发插件
 import asyncio
 import copy
 import re
+from sys import maxsize
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
@@ -459,48 +460,52 @@ class TwitterPlugin(Star):
             self.poll_interval = minutes
             self._poll_wakeup.set()
 
-    async def _wait_for_next_poll(self) -> None:
-        """等待下一轮轮询；配置更新会重置完整倒计时。"""
+    async def _wait_for_next_poll(self, deadline: float) -> float:
+        """等待单调时钟上的下一轮；配置变更会重置倒计时。"""
+        loop = asyncio.get_running_loop()
         while self._running:
-            self._poll_wakeup.clear()
+            if self._poll_wakeup.is_set():
+                self._poll_wakeup.clear()
+                deadline = loop.time() + self.poll_interval * 60
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
             try:
-                await asyncio.wait_for(
-                    self._poll_wakeup.wait(),
-                    timeout=self.poll_interval * 60,
-                )
+                await asyncio.wait_for(self._poll_wakeup.wait(), timeout=remaining)
             except asyncio.TimeoutError:
-                # Python 3.10 的 asyncio.TimeoutError 不是内置 TimeoutError，
-                # 必须显式捕获，否则轮询任务会在第一次等待超时后退出。
-                return
+                break
+        return deadline
 
     async def _poll_tweets(self) -> None:
-        """按全局间隔执行轮询。"""
-        wait_before_poll = (
-            self.data_provider == DATA_PROVIDER_FXTWITTER
-            and not self._provider_ready
-        )
+        """按开始时间调度，跳过已错过的周期，避免轮次重叠。"""
+        loop = asyncio.get_running_loop()
+        deadline = None
+        if self.data_provider == DATA_PROVIDER_FXTWITTER and not self._provider_ready:
+            deadline = loop.time() + self.poll_interval * 60
         while self._running:
-            if wait_before_poll:
-                await self._wait_for_next_poll()
+            if deadline is not None:
+                deadline = await self._wait_for_next_poll(deadline)
                 if not self._running:
                     break
-            wait_before_poll = True
-
-            if (
-                self.data_provider == DATA_PROVIDER_FXTWITTER
-                and not self._provider_ready
-            ):
-                if not await self._refresh_fxtwitter_availability():
-                    continue
-                logger.info("FxTwitter API 已恢复，立即执行订阅轮询")
-
+            started = loop.time() if deadline is None else deadline
+            period = self.poll_interval * 60
+            deadline = started + period
             try:
-                await self._check_all_subscriptions()
+                ready = True
+                if self.data_provider == DATA_PROVIDER_FXTWITTER and not self._provider_ready:
+                    ready = await self._refresh_fxtwitter_availability()
+                    if ready:
+                        logger.info("FxTwitter API 已恢复，立即执行订阅轮询")
+                if ready:
+                    await self._check_all_subscriptions()
             except Exception as exc:
                 logger.error(f"推文轮询出错: {exc}")
             finally:
                 if self.data_provider == DATA_PROVIDER_FXTWITTER:
                     self._provider_ready = bool(self.twitter_api.is_ready)
+                now = loop.time()
+                if deadline <= now:
+                    deadline += (int((now - deadline) // period) + 1) * period
 
     @filter.command("推特关注", alias={"twitter_follow"})
     async def follow_twitter(
@@ -934,6 +939,10 @@ class TwitterPlugin(Star):
             translated_text, translate_model = (
                 await self.message_service.maybe_translate(tweet_info, umo)
             )
+            from .twitter_plugin.services.session_preferences import language_mode
+            session_settings = await self.subscription_service.get_session_settings()
+            link_language_mode = language_mode(session_settings.get(umo))
+            no_separate_media = bool((session_settings.get(umo) or {}).get("disable_separate_media", False))
             message = event.message_str or ""
             standalone = (
                 not report_errors and not message[:match.start()].strip()
@@ -946,10 +955,13 @@ class TwitterPlugin(Star):
                 chain, separate_media, footer = await self.message_service.build_standalone_link_preview(
                     username, tweet_info, translated_text=translated_text,
                     translate_model=translate_model, video_max_size_mb=video_limit,
+                    language_mode=link_language_mode, no_separate_media=no_separate_media,
                 )
             else:
                 chain = await self.message_service.build_message_chain(
-                    username, tweet_info, {"r18": True, "media": False, "status": True},
+                    username, tweet_info, {"r18": True, "media": False, "status": True,
+                                           "language_mode": link_language_mode,
+                                           "no_separate_media": no_separate_media},
                     translated_text=translated_text, translate_model=translate_model,
                     video_max_size_mb=video_limit,
                 )
@@ -1062,7 +1074,7 @@ class TwitterPlugin(Star):
         )
         return self.subscription_service.format_recent_deliveries_for_agent(items)
 
-    @filter.event_message_type(filter.EventMessageType.ALL, priority=10000)
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize)
     async def ignore_group_bot_mentions(self, event: AstrMessageEvent):
         """停止传播群内直接 @机器人的消息，后台轮询不受影响。"""
         if not self.ignore_group_mentions or not event.get_group_id():
