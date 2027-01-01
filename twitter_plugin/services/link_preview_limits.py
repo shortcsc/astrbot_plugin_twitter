@@ -19,8 +19,8 @@ class GroupLinkPreviewLimits:
     def try_start(self, platform: str, group: str, sender: str) -> bool:
         """在事件循环内同步检查并占用名额，不排队积压请求。"""
         now = self.clock()
-        self._expire(self.users, now, 30)
-        self._expire(self.groups, now, 10)
+        self._expire(self.users, now, 2)
+        self._expire(self.groups, now, 2)
         user_key, group_key = (platform, sender), (platform, group)
         if self.active >= 2 or group_key in self.groups or (sender and user_key in self.users):
             return False
